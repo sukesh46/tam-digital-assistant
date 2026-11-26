@@ -1,0 +1,510 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Aivar x TAM Agentic Aid — app stack (API, Runtime, data stores, CloudFront). Owner Sukesh.
+
+Parameters:
+  PrefixName:
+    Type: String
+    Default: aivar-tam-aid
+  OwnerTag:
+    Type: String
+    Default: Sukesh
+  AgentImageUri:
+    Type: String
+    Description: ECR image URI including tag
+  ArtifactsBucket:
+    Type: String
+  ApiLambdaKey:
+    Type: String
+    Default: lambda/api.zip
+  ModelId:
+    Type: String
+    Default: apac.amazon.nova-micro-v1:0
+  ModelRegion:
+    Type: String
+    Default: ap-south-1
+  PortfolioSeedTamId:
+    Type: String
+    Default: tam-sukesh
+  SkillMode:
+    Type: String
+    Default: inline
+  CodeProtocol:
+    Type: String
+    Default: fenced
+  DeckPreferFallback:
+    Type: String
+    Default: "1"
+
+Resources:
+  OutputsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireJobs
+            Status: Enabled
+            ExpirationInDays: 7
+            Prefix: jobs/
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+  JobsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${PrefixName}-jobs"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: job_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: job_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+  PortfoliosTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${PrefixName}-portfolios"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: tam_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: tam_id
+          KeyType: HASH
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+  RuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${PrefixName}-runtime-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock-agentcore.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: runtime-inline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: EcrPull
+                Effect: Allow
+                Action:
+                  - ecr:GetAuthorizationToken
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:BatchCheckLayerAvailability
+                Resource: "*"
+              - Sid: Logs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource: "*"
+              - Sid: XRay
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: "*"
+              - Sid: BedrockModel
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                  - bedrock:Converse
+                  - bedrock:ConverseStream
+                Resource: "*"
+              - Sid: CodeInterpreter
+                Effect: Allow
+                Action:
+                  - bedrock-agentcore:StartCodeInterpreterSession
+                  - bedrock-agentcore:InvokeCodeInterpreter
+                  - bedrock-agentcore:StopCodeInterpreterSession
+                  - bedrock-agentcore:GetCodeInterpreterSession
+                Resource: "*"
+              - Sid: AssumeReadOnly
+                Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${PrefixName}-readonly"
+              - Sid: JobsWrite
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt JobsTable.Arn
+              - Sid: OutputsPut
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                Resource: !Sub "${OutputsBucket.Arn}/jobs/*"
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+  ApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${PrefixName}-api-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: api-inline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: "*"
+              - Sid: JobsRW
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt JobsTable.Arn
+              - Sid: PortfoliosRead
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                Resource: !GetAtt PortfoliosTable.Arn
+              - Sid: InvokeRuntime
+                Effect: Allow
+                Action:
+                  - bedrock-agentcore:InvokeAgentRuntime
+                Resource: "*"
+              - Sid: PresignGet
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Sub "${OutputsBucket.Arn}/jobs/*"
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${PrefixName}-api"
+      RetentionInDays: 14
+
+  ApiFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: AgentRuntime
+    Properties:
+      FunctionName: !Sub "${PrefixName}-api"
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: backend.api.handler.handler
+      Role: !GetAtt ApiRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: !Ref ApiLambdaKey
+      Environment:
+        Variables:
+          MODEL_ID: !Ref ModelId
+          MODEL_REGION: !Ref ModelRegion
+          JOBS_TABLE: !Ref JobsTable
+          PORTFOLIOS_TABLE: !Ref PortfoliosTable
+          OUTPUT_BUCKET: !Ref OutputsBucket
+          AGENT_RUNTIME_ARN: !GetAtt AgentRuntime.AgentRuntimeArn
+          DEFAULT_TAM_ID: !Ref PortfolioSeedTamId
+          STACK_PREFIX: !Ref PrefixName
+          READONLY_ROLE_NAME: !Sub "${PrefixName}-readonly"
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub "${PrefixName}-http"
+      ProtocolType: HTTP
+      # Cognito authorizer seam (later):
+      # Auth:
+      #   DefaultAuthorizer: CognitoJwt
+      # Cors not required when same-origin via CloudFront
+
+  HttpIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ApiFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  RouteHealth:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/health
+      Target: !Sub "integrations/${HttpIntegration}"
+  RoutePortfolio:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/portfolio
+      Target: !Sub "integrations/${HttpIntegration}"
+  RouteJobsPost:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/jobs
+      Target: !Sub "integrations/${HttpIntegration}"
+  RouteJobsGet:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/jobs/{job_id}
+      Target: !Sub "integrations/${HttpIntegration}"
+  RouteJobsDownload:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/jobs/{job_id}/download
+      Target: !Sub "integrations/${HttpIntegration}"
+
+  HttpStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: "$default"
+      AutoDeploy: true
+
+  LambdaApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*"
+
+  AgentRuntime:
+    Type: AWS::BedrockAgentCore::Runtime
+    Properties:
+      AgentRuntimeName: aivar_tam_aid_runtime
+      RoleArn: !GetAtt RuntimeRole.Arn
+      ProtocolConfiguration: HTTP
+      NetworkConfiguration:
+        NetworkMode: PUBLIC
+      LifecycleConfiguration:
+        IdleRuntimeSessionTimeout: 1800
+        MaxLifetime: 28800
+      EnvironmentVariables:
+        AWS_REGION: !Ref AWS::Region
+        MODEL_ID: !Ref ModelId
+        MODEL_REGION: !Ref ModelRegion
+        JOBS_TABLE: !Ref JobsTable
+        OUTPUT_BUCKET: !Ref OutputsBucket
+        READONLY_ROLE_NAME: !Sub "${PrefixName}-readonly"
+        SKILL_MODE: !Ref SkillMode
+        CODE_PROTOCOL: !Ref CodeProtocol
+        DECK_PREFER_FALLBACK: !Ref DeckPreferFallback
+        DEFAULT_TAM_ID: !Ref PortfolioSeedTamId
+        STACK_PREFIX: !Ref PrefixName
+      AgentRuntimeArtifact:
+        ContainerConfiguration:
+          ContainerUri: !Ref AgentImageUri
+      Tags:
+        Project: aivar-tam-aid
+        Owner: !Ref OwnerTag
+        Environment: test
+        Managed-By: cloudformation
+
+  CloudFrontOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${PrefixName}-oac"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudFront
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${FrontendBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${CloudFrontDistribution}"
+
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        Origins:
+          - Id: frontend
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt CloudFrontOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+          - Id: api
+            DomainName: !Sub "${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+            CustomOriginConfig:
+              HTTPSPort: 443
+              OriginProtocolPolicy: https-only
+        DefaultCacheBehavior:
+          TargetOriginId: frontend
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          ForwardedValues:
+            QueryString: false
+            Cookies:
+              Forward: none
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachedMethods: [GET, HEAD]
+            Compress: true
+            ForwardedValues:
+              QueryString: true
+              Headers:
+                - Authorization
+                - Content-Type
+                - Accept
+              Cookies:
+                Forward: all
+            DefaultTTL: 0
+            MinTTL: 0
+            MaxTTL: 0
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+Outputs:
+  CloudFrontURL:
+    Value: !Sub "https://${CloudFrontDistribution.DomainName}"
+  HttpApiEndpoint:
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  AgentRuntimeArn:
+    Value: !GetAtt AgentRuntime.AgentRuntimeArn
+  OutputsBucketName:
+    Value: !Ref OutputsBucket
+  JobsTableName:
+    Value: !Ref JobsTable
+  PortfoliosTableName:
+    Value: !Ref PortfoliosTable
+  FrontendBucketName:
+    Value: !Ref FrontendBucket

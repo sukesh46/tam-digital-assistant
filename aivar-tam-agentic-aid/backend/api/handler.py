@@ -1,0 +1,146 @@
+"""API Lambda entrypoint (HTTP API)."""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+from urllib.parse import unquote
+
+import boto3
+
+from backend.api.jobs import create_job, get_job, mark_failed, with_stalled
+from backend.api.models import new_runtime_session_id, validate_job_request
+from backend.api.portfolio import get_caller
+from config.settings import load_settings
+
+log = logging.getLogger(__name__)
+log.setLevel(logging.INFO)
+
+
+def _resp(status: int, body: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "statusCode": status,
+        "headers": {"content-type": "application/json"},
+        "body": json.dumps(body, default=str),
+    }
+
+
+def _path(event: dict[str, Any]) -> str:
+    return event.get("rawPath") or event.get("path") or ""
+
+
+def _method(event: dict[str, Any]) -> str:
+    return (
+        event.get("requestContext", {}).get("http", {}).get("method")
+        or event.get("httpMethod")
+        or "GET"
+    ).upper()
+
+
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    settings = load_settings()
+    method = _method(event)
+    path = _path(event)
+    log.info("api method=%s path=%s", method, path)
+
+    if method == "GET" and path.rstrip("/").endswith("/health"):
+        return _resp(
+            200,
+            {
+                "ok": True,
+                "model_id": settings.MODEL_ID,
+                "region": settings.AWS_REGION,
+            },
+        )
+
+    caller = get_caller(event)
+
+    if method == "GET" and path.rstrip("/").endswith("/portfolio"):
+        return _resp(200, {"tam_id": caller.tam_id, "account_ids": caller.account_ids})
+
+    if method == "POST" and path.rstrip("/").endswith("/jobs"):
+        try:
+            body = json.loads(event.get("body") or "{}")
+            validated = validate_job_request(
+                account_ids=list(body.get("account_ids") or []),
+                period_start=str((body.get("period") or {}).get("start") or ""),
+                period_end=str((body.get("period") or {}).get("end") or ""),
+                customer_name=str(body.get("customer_name") or ""),
+                portfolio_ids=caller.account_ids,
+            )
+        except PermissionError as exc:
+            return _resp(403, {"error": str(exc)})
+        except (ValueError, json.JSONDecodeError) as exc:
+            return _resp(400, {"error": str(exc)})
+
+        job_id = create_job(
+            tam_id=caller.tam_id,
+            customer_name=validated["customer_name"],
+            account_ids=validated["account_ids"],
+            period=validated["period"],
+        )
+        return _invoke_runtime(job_id, caller.tam_id, validated)
+
+    parts = [p for p in path.split("/") if p]
+    if "jobs" in parts:
+        idx = parts.index("jobs")
+        if idx + 1 < len(parts):
+            job_id = unquote(parts[idx + 1])
+            job = get_job(job_id)
+            if not job or job.get("tam_id") != caller.tam_id:
+                return _resp(404, {"error": "not found"})
+            if method == "GET" and (idx + 2 >= len(parts)):
+                return _resp(200, with_stalled(job))
+            if method == "GET" and idx + 2 < len(parts) and parts[idx + 2] == "download":
+                if job.get("status") != "succeeded":
+                    return _resp(409, {"error": "job not ready"})
+                key = (job.get("result") or {}).get("s3_key")
+                if not key:
+                    return _resp(404, {"error": "missing artefact"})
+                s3 = boto3.client(
+                    "s3",
+                    region_name=settings.AWS_REGION,
+                    endpoint_url=f"https://s3.{settings.AWS_REGION}.amazonaws.com",
+                )
+                filename = key.rsplit("/", 1)[-1].replace('"', "")
+                url = s3.generate_presigned_url(
+                    "get_object",
+                    Params={
+                        "Bucket": settings.OUTPUT_BUCKET,
+                        "Key": key,
+                        "ResponseContentDisposition": f"attachment; filename={filename}",
+                    },
+                    ExpiresIn=900,
+                )
+                return _resp(200, {"url": url})
+
+    return _resp(404, {"error": "not found"})
+
+
+def _invoke_runtime(job_id: str, tam_id: str, validated: dict[str, Any]) -> dict[str, Any]:
+    settings = load_settings()
+    arn = settings.AGENT_RUNTIME_ARN
+    if not arn:
+        mark_failed(job_id, "runtime not configured")
+        return _resp(500, {"error": "runtime not configured", "job_id": job_id})
+    client = boto3.client("bedrock-agentcore", region_name=settings.AWS_REGION)
+    payload = {
+        "job_id": job_id,
+        "tam_id": tam_id,
+        "account_ids": validated["account_ids"],
+        "period": validated["period"],
+        "customer_name": validated["customer_name"],
+    }
+    try:
+        client.invoke_agent_runtime(
+            agentRuntimeArn=arn,
+            runtimeSessionId=new_runtime_session_id(job_id),
+            payload=json.dumps(payload).encode("utf-8"),
+            qualifier="DEFAULT",
+        )
+    except Exception:  # noqa: BLE001
+        log.exception("invoke_agent_runtime failed")
+        mark_failed(job_id, "failed to start review")
+        return _resp(502, {"error": "failed to start review", "job_id": job_id})
+    return _resp(202, {"job_id": job_id})

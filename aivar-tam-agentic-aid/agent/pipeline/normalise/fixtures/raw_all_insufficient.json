@@ -1,0 +1,37 @@
+{
+  "cost": {
+    "status": "insufficient",
+    "reason": "Cost Explorer is not enabled in this account or has no data yet.",
+    "how_to_enable": "Enable Cost Explorer in the payer account and wait for data to populate."
+  },
+  "commitments": {
+    "status": "insufficient",
+    "reason": "No Savings Plans or Reserved Instance coverage data is available for this period.",
+    "how_to_enable": "Purchase Savings Plans or RIs, or wait until Cost Explorer has coverage metrics."
+  },
+  "optimization": {
+    "status": "insufficient",
+    "reason": "Cost Optimization Hub is not enrolled in this account.",
+    "how_to_enable": "Enrol Cost Optimization Hub in the payer account, then re-run the review."
+  },
+  "trusted_advisor": {
+    "status": "insufficient",
+    "reason": "Trusted Advisor checks need a Business, Enterprise On-Ramp or Enterprise Support plan.",
+    "how_to_enable": "Upgrade the Support plan, then re-run the review."
+  },
+  "support": {
+    "status": "insufficient",
+    "reason": "The Support API needs a Business, Enterprise On-Ramp or Enterprise Support plan.",
+    "how_to_enable": "Upgrade the Support plan, then re-run the review."
+  },
+  "inventory": {
+    "status": "insufficient",
+    "reason": "Inventory could not be collected for the selected accounts or regions.",
+    "how_to_enable": "Confirm the read-only role can describe compute resources in active regions."
+  },
+  "security": {
+    "status": "insufficient",
+    "reason": "IAM security posture could not be collected for the selected accounts.",
+    "how_to_enable": "Confirm the read-only role can call IAM summary and credential report APIs."
+  }
+}

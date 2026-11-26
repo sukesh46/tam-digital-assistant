@@ -1,0 +1,62 @@
+{
+  "cost": {
+    "status": "ok",
+    "data": {
+      "monthly": {
+        "categories": ["2026-09"],
+        "series": { "Total": [5000.0] }
+      },
+      "by_service_raw": {
+        "categories": ["2026-09"],
+        "series": { "Amazon Elastic Compute Cloud - Compute": [5000.0] }
+      },
+      "by_account_raw": {
+        "categories": ["2026-09"],
+        "series": { "111122223333": [5000.0] }
+      }
+    }
+  },
+  "commitments": {
+    "status": "insufficient",
+    "reason": "No Savings Plans or Reserved Instance coverage data is available for this period.",
+    "how_to_enable": "Purchase Savings Plans or RIs, or wait until Cost Explorer has coverage metrics."
+  },
+  "optimization": {
+    "status": "insufficient",
+    "reason": "Cost Optimization Hub is not enrolled in this account.",
+    "how_to_enable": "Enrol Cost Optimization Hub in the payer account, then re-run the review."
+  },
+  "trusted_advisor": {
+    "status": "insufficient",
+    "reason": "Trusted Advisor checks need a Business, Enterprise On-Ramp or Enterprise Support plan.",
+    "how_to_enable": "Upgrade the Support plan, then re-run the review."
+  },
+  "support": {
+    "status": "insufficient",
+    "reason": "The Support API needs a Business, Enterprise On-Ramp or Enterprise Support plan.",
+    "how_to_enable": "Upgrade the Support plan, then re-run the review."
+  },
+  "inventory": {
+    "status": "ok",
+    "data": {
+      "ec2_rows": [
+        ["111122223333", "ap-south-1", "i-abc", "t3.micro", "running"]
+      ],
+      "data_rows": [],
+      "per_account_status": {
+        "111122223333": "ok",
+        "444455556666": "denied"
+      }
+    }
+  },
+  "security": {
+    "status": "ok",
+    "data": {
+      "rows": [["111122223333", "1", "false", "present", "1"]],
+      "per_account_status": {
+        "111122223333": "ok",
+        "444455556666": "denied"
+      }
+    }
+  }
+}

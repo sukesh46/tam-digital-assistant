@@ -1,0 +1,93 @@
+{
+  "cost": {
+    "status": "ok",
+    "data": {
+      "monthly": {
+        "categories": ["2026-07", "2026-08", "2026-09"],
+        "series": { "Total": [10000.0, 12000.0, 11000.0] }
+      },
+      "by_service_raw": {
+        "categories": ["2026-07", "2026-08", "2026-09"],
+        "series": {
+          "Amazon Elastic Compute Cloud - Compute": [4000.0, 5000.0, 4500.0],
+          "Amazon Relational Database Service": [3000.0, 3500.0, 3200.0],
+          "Amazon Simple Storage Service": [1000.0, 1100.0, 1050.0],
+          "AWS Lambda": [500.0, 600.0, 550.0],
+          "Amazon DynamoDB": [400.0, 450.0, 420.0],
+          "AmazonCloudWatch": [200.0, 220.0, 210.0],
+          "Amazon Virtual Private Cloud": [100.0, 120.0, 110.0]
+        }
+      },
+      "by_account_raw": {
+        "categories": ["2026-07", "2026-08", "2026-09"],
+        "series": {
+          "111122223333": [10000.0, 12000.0, 11000.0]
+        }
+      }
+    }
+  },
+  "commitments": {
+    "status": "ok",
+    "data": {
+      "categories": ["2026-07", "2026-08", "2026-09"],
+      "series": {
+        "SP coverage %": [40.0, 42.0, 45.0],
+        "SP utilization %": [80.0, 82.0, 85.0],
+        "RI utilization %": [70.0, 71.0, 72.0]
+      }
+    }
+  },
+  "optimization": {
+    "status": "ok",
+    "data": {
+      "total_monthly_savings_usd": 1500.0,
+      "top_raw": [
+        ["Rightsize", "EC2", "900.00"],
+        ["Delete idle", "EBS", "600.00"]
+      ]
+    }
+  },
+  "trusted_advisor": {
+    "status": "ok",
+    "data": {
+      "items": [
+        { "name": "Low Utilization Amazon EC2 Instances", "status": "Warning" }
+      ],
+      "per_account_status": { "111122223333": "ok" }
+    }
+  },
+  "support": {
+    "status": "ok",
+    "data": {
+      "cases": [
+        {
+          "displayId": "1234567890",
+          "subject": "Billing question",
+          "status": "resolved",
+          "severityCode": "low",
+          "categoryCode": "billing"
+        }
+      ],
+      "per_account_status": { "111122223333": "ok" }
+    }
+  },
+  "inventory": {
+    "status": "ok",
+    "data": {
+      "ec2_rows": [
+        ["111122223333", "ap-south-1", "i-abc", "t3.micro", "running"]
+      ],
+      "data_rows": [
+        ["111122223333", "ap-south-1", "RDS", "db-1", "db.t3.micro"]
+      ],
+      "per_account_status": { "111122223333": "ok" }
+    }
+  },
+  "security": {
+    "status": "ok",
+    "data": {
+      "rows": [["111122223333", "1", "false", "present", "3"]],
+      "per_account_status": { "111122223333": "ok" }
+    }
+  }
+}

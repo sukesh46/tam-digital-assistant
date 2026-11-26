@@ -1,0 +1,182 @@
+"""Job progress writer (DynamoDB) with fixed UI step labels."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+import boto3
+
+from config.settings import load_settings
+
+log = logging.getLogger(__name__)
+
+State = Literal["pending", "running", "done", "warn", "failed"]
+
+
+@dataclass(frozen=True)
+class StepDef:
+    key: str
+    label: str
+    weight: int
+
+
+# Weights: assume 5, collect 40 (split across 4 collect steps), normalise 10, build 35, publish 10
+STEP_DEFS: tuple[StepDef, ...] = (
+    StepDef("assume_roles", "Verifying access to your accounts", 5),
+    StepDef("collect_cost", "Collecting cost and commitments", 10),
+    StepDef("collect_opt_ta", "Collecting optimization and Trusted Advisor", 10),
+    StepDef("collect_support", "Collecting support cases", 10),
+    StepDef("collect_inv_sec", "Collecting inventory and security posture", 10),
+    StepDef("normalise", "Normalising data", 10),
+    StepDef("build", "Writing the deck", 35),
+    StepDef("publish", "Publishing your file", 10),
+)
+
+
+def percent_for(step_key: str, state: State) -> int:
+    total = 0
+    for step in STEP_DEFS:
+        if step.key == step_key:
+            if state == "done":
+                total += step.weight
+            return total
+        total += step.weight
+    return min(total, 100)
+
+
+class Progress:
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        settings = load_settings()
+        self._table = boto3.resource("dynamodb", region_name=settings.AWS_REGION).Table(
+            settings.JOBS_TABLE
+        )
+        self._steps: list[dict[str, Any]] = [
+            {"key": s.key, "label": s.label, "state": "pending", "detail": ""} for s in STEP_DEFS
+        ]
+        self._events: list[dict[str, Any]] = []
+
+    def _now(self) -> str:
+        return datetime.now(timezone.utc).isoformat()
+
+    def _flush(self, **extra: Any) -> None:
+        # `percent`, `status`, `error` are DynamoDB reserved words — always alias.
+        expr = (
+            "SET heartbeat_at = :h, steps = :steps, #events = :events, #percent = :p"
+        )
+        values: dict[str, Any] = {
+            ":h": self._now(),
+            ":steps": self._steps,
+            ":events": self._events[-100:],
+            ":p": int(extra.get("percent", 0)),
+        }
+        names: dict[str, str] = {
+            "#percent": "percent",
+            "#events": "events",
+        }
+        if "status" in extra:
+            expr += ", #s = :s"
+            values[":s"] = extra["status"]
+            names["#s"] = "status"
+        if "stage" in extra:
+            expr += ", #stage = :stage"
+            values[":stage"] = extra["stage"]
+            names["#stage"] = "stage"
+        if "sources" in extra:
+            expr += ", #sources = :sources"
+            values[":sources"] = extra["sources"]
+            names["#sources"] = "sources"
+        if "result" in extra:
+            expr += ", #r = :r"
+            values[":r"] = extra["result"]
+            names["#r"] = "result"
+        if "error" in extra:
+            expr += ", #e = :e"
+            values[":e"] = extra["error"]
+            names["#e"] = "error"
+        self._table.update_item(
+            Key={"job_id": self.job_id},
+            UpdateExpression=expr,
+            ExpressionAttributeValues=values,
+            ExpressionAttributeNames=names,
+        )
+
+    def event(self, level: str, msg: str) -> None:
+        self._events.append({"t": self._now(), "level": level, "msg": msg[:300]})
+        self._flush(percent=self._current_percent())
+
+    def _current_percent(self) -> int:
+        pct = 0
+        for step, spec in zip(self._steps, STEP_DEFS):
+            if step["state"] == "done":
+                pct += spec.weight
+            elif step["state"] == "running":
+                break
+            else:
+                break
+        # include completed fully
+        pct = 0
+        for step, spec in zip(self._steps, STEP_DEFS):
+            if step["state"] == "done":
+                pct += spec.weight
+        return min(pct, 100)
+
+    def step(self, key: str) -> "_StepHandle":
+        return _StepHandle(self, key)
+
+    def set_running(self) -> None:
+        self._flush(status="running", stage="assume_roles", percent=0)
+
+    def set_sources(self, sources: dict[str, Any]) -> None:
+        self._flush(sources=sources, percent=self._current_percent())
+
+    def succeed(self, result: dict[str, Any]) -> None:
+        for s in self._steps:
+            if s["state"] in {"pending", "running"}:
+                s["state"] = "done"
+        self._flush(status="succeeded", stage="done", percent=100, result=result)
+
+    def fail(self, message: str) -> None:
+        for s in self._steps:
+            if s["state"] == "running":
+                s["state"] = "failed"
+        self._flush(status="failed", percent=self._current_percent(), error=message[:500])
+
+
+class _StepHandle:
+    def __init__(self, progress: Progress, key: str) -> None:
+        self.progress = progress
+        self.key = key
+
+    def _find(self) -> dict[str, Any]:
+        for s in self.progress._steps:
+            if s["key"] == self.key:
+                return s
+        raise KeyError(self.key)
+
+    def start(self, detail: str = "") -> None:
+        row = self._find()
+        row["state"] = "running"
+        row["detail"] = detail
+        self.progress._flush(stage=self.key, percent=self.progress._current_percent())
+
+    def done(self, detail: str = "") -> None:
+        row = self._find()
+        row["state"] = "done"
+        row["detail"] = detail
+        self.progress._flush(stage=self.key, percent=self.progress._current_percent())
+
+    def warn(self, detail: str = "") -> None:
+        row = self._find()
+        row["state"] = "warn"
+        row["detail"] = detail
+        self.progress._flush(percent=self.progress._current_percent())
+
+    def fail(self, detail: str = "") -> None:
+        row = self._find()
+        row["state"] = "failed"
+        row["detail"] = detail
+        self.progress._flush(percent=self.progress._current_percent())

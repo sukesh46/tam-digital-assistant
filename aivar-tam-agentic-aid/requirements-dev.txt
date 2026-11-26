@@ -1,0 +1,8 @@
+# Dev / test deps for aivar-tam-agentic-aid (ranges, not secrets).
+boto3>=1.34,<2
+pydantic>=2.6,<3
+PyYAML>=6,<7
+python-pptx==1.0.2
+pytest>=8,<9
+ruff>=0.6,<1
+

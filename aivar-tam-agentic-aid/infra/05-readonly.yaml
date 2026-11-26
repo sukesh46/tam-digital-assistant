@@ -1,0 +1,160 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Aivar x TAM Agentic Aid — Phase 4 read-only review role + local operator user.
+  AWS does not allow the account root user to call sts:AssumeRole, so a dedicated
+  IAM user (no console) can assume the read-only role from the laptop.
+  Owner Sukesh.
+
+Parameters:
+  PrefixName:
+    Type: String
+    Default: aivar-tam-aid
+  OwnerTag:
+    Type: String
+    Default: Sukesh
+  RoleName:
+    Type: String
+    Default: aivar-tam-aid-readonly
+  OperatorUserName:
+    Type: String
+    Default: aivar-tam-aid-operator
+
+Resources:
+  OperatorUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Ref OperatorUserName
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+  ReadOnlyReviewRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowOperatorUser
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt OperatorUser.Arn
+            Action: sts:AssumeRole
+          # Runtime role is added post-deploy by deploy_phase6.sh once
+          # ${PrefixName}-runtime-role exists (IAM rejects unknown role principals).
+          # --- MEMBER ACCOUNT MODE ---
+          # Principal: AWS: arn:aws:iam::<AGENT_ACCOUNT_ID>:role/aivar-tam-aid-runtime-role
+          # Condition StringEquals sts:ExternalId: <UNIQUE_PER_CUSTOMER_EXTERNAL_ID>
+      Policies:
+        - PolicyName: !Sub "${PrefixName}-readonly-inline"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: CostExplorerRead
+                Effect: Allow
+                Action:
+                  - ce:Get*
+                  - ce:List*
+                  - ce:Describe*
+                Resource: "*"
+              - Sid: SavingsPlansRead
+                Effect: Allow
+                Action:
+                  - savingsplans:Describe*
+                Resource: "*"
+              - Sid: CostOptimizationHubRead
+                Effect: Allow
+                Action:
+                  - cost-optimization-hub:List*
+                  - cost-optimization-hub:Get*
+                Resource: "*"
+              - Sid: TrustedAdvisorRead
+                Effect: Allow
+                Action:
+                  - trustedadvisor:List*
+                  - trustedadvisor:Get*
+                Resource: "*"
+              - Sid: SupportRead
+                Effect: Allow
+                Action:
+                  - support:DescribeTrustedAdvisor*
+                  - support:DescribeCases
+                  - support:DescribeSeverityLevels
+                Resource: "*"
+              - Sid: ComputeInventoryRead
+                Effect: Allow
+                Action:
+                  - ec2:DescribeInstances
+                  - ec2:DescribeRegions
+                  - rds:DescribeDBInstances
+                  - rds:DescribeDBClusters
+                  - eks:ListClusters
+                  - eks:DescribeCluster
+                  - elasticache:DescribeCacheClusters
+                  - elasticache:DescribeReplicationGroups
+                Resource: "*"
+              - Sid: IamSecurityRead
+                Effect: Allow
+                Action:
+                  - iam:GetAccountSummary
+                  - iam:GetAccountPasswordPolicy
+                  - iam:GenerateCredentialReport
+                  - iam:GetCredentialReport
+                  - iam:ListAccountAliases
+                Resource: "*"
+              - Sid: OrganizationsReadOptional
+                Effect: Allow
+                Action:
+                  - organizations:ListAccounts
+                  - organizations:DescribeOrganization
+                Resource: "*"
+              - Sid: StsIdentity
+                Effect: Allow
+                Action:
+                  - sts:GetCallerIdentity
+                Resource: "*"
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+  OperatorAssumePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub "${PrefixName}-operator-assume-readonly"
+      Users:
+        - !Ref OperatorUser
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AssumeReadOnlyRole
+            Effect: Allow
+            Action: sts:AssumeRole
+            Resource: !GetAtt ReadOnlyReviewRole.Arn
+
+Outputs:
+  ReadOnlyRoleArn:
+    Description: ARN of the read-only review role
+    Value: !GetAtt ReadOnlyReviewRole.Arn
+    Export:
+      Name: !Sub "${PrefixName}-ReadOnlyRoleArn"
+  ReadOnlyRoleName:
+    Value: !Ref ReadOnlyReviewRole
+    Export:
+      Name: !Sub "${PrefixName}-ReadOnlyRoleName"
+  OperatorUserName:
+    Value: !Ref OperatorUser
+    Export:
+      Name: !Sub "${PrefixName}-OperatorUserName"
