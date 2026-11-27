@@ -1,4 +1,4 @@
-"""Phase 5 — build a deck from fixtures (or Phase 4 slide_data) via Code Interpreter."""
+"""Phase 7 — build a deck from fixtures (or Phase 5 slide_data) via Code Interpreter."""
 
 from __future__ import annotations
 
@@ -30,13 +30,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--out",
         type=Path,
-        default=ROOT / "out" / "phase5" / "qbr.pptx",
+        default=ROOT / "out" / "phase7" / "qbr.pptx",
     )
-    parser.add_argument("--profile", default=None, help="AWS profile for Bedrock/AgentCore")
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help="AWS profile for Bedrock/AgentCore (default: env AWS_PROFILE)",
+    )
     parser.add_argument(
         "--fallback-only",
         action="store_true",
         help="Skip model; run deterministic recipes in the Code Interpreter",
+    )
+    parser.add_argument(
+        "--allow-model",
+        action="store_true",
+        help="Override DECK_PREFER_FALLBACK and attempt model snippets",
     )
     args = parser.parse_args(argv)
 
@@ -61,11 +70,19 @@ def main(argv: list[str] | None = None) -> int:
             period_end="2026-10-01",
         )
 
+    prefer: bool | None
+    if args.fallback_only:
+        prefer = True
+    elif args.allow_model:
+        prefer = False
+    else:
+        prefer = None  # honour settings.DECK_PREFER_FALLBACK
+
     result = build_deck(
         slide_data,
         out_pptx=args.out,
         profile=args.profile,
-        prefer_fallback=args.fallback_only,
+        prefer_fallback=prefer,
     )
     print(json.dumps(result, indent=2))
     # Local open check with python-pptx

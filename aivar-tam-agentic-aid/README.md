@@ -1,11 +1,14 @@
 # Aivar x TAM - Agentic Aid
 
-TAMs select up to 20 AWS member account IDs and a review period. The system
-collects read-only AWS data, normalises it, and produces a QBR `.pptx` from a
-branded template. UI copy, docs, comments and deck text use **customers**
-(never "clients").
+TAMs select customer accounts from their portfolio and a review period. The
+system collects read-only AWS data, normalises it, and produces a QBR `.pptx`
+from a branded template. UI copy, docs, comments and deck text use
+**customers** (never "clients").
 
 Owner: Sukesh (`sukesh.umesh1@gmail.com`). Region: `ap-south-1`.
+
+**Instructions:** `docs/CURSOR_INSTRUCTIONS_V2.md` supersedes v1. Build in the
+phase order in section 23; stop and report after each phase.
 
 ## Layout
 

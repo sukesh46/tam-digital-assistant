@@ -34,6 +34,22 @@ Parameters:
   DeckPreferFallback:
     Type: String
     Default: "1"
+  ExecutionMode:
+    Type: String
+    Default: threads
+    AllowedValues: [threads, microvm]
+    Description: Collector fan-out backend (microvm orchestrator is Phase 11).
+  DispatcherLambdaKey:
+    Type: String
+    Default: lambda/dispatcher.zip
+  MicrovmCap:
+    Type: Number
+    Default: 20
+    MinValue: 1
+    MaxValue: 20
+
+Conditions:
+  IsMicrovm: !Equals [!Ref ExecutionMode, microvm]
 
 Resources:
   OutputsBucket:
@@ -202,7 +218,27 @@ Resources:
                 Effect: Allow
                 Action:
                   - s3:PutObject
+                  - s3:GetObject
                 Resource: !Sub "${OutputsBucket.Arn}/jobs/*"
+              - Sid: CollectStateMachine
+                Effect: Allow
+                Action:
+                  - states:StartExecution
+                Resource: !Sub "arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${PrefixName}-collect"
+              - Sid: CollectExecutions
+                Effect: Allow
+                Action:
+                  - states:DescribeExecution
+                  - states:StopExecution
+                  - states:GetExecutionHistory
+                Resource: !Sub "arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:${PrefixName}-collect:*"
+              - Sid: TaskTokenCallbacks
+                Effect: Allow
+                Action:
+                  - states:SendTaskSuccess
+                  - states:SendTaskFailure
+                  - states:SendTaskHeartbeat
+                Resource: "*"
       Tags:
         - Key: Project
           Value: aivar-tam-aid
@@ -299,6 +335,7 @@ Resources:
           DEFAULT_TAM_ID: !Ref PortfolioSeedTamId
           STACK_PREFIX: !Ref PrefixName
           READONLY_ROLE_NAME: !Sub "${PrefixName}-readonly"
+          EXECUTION_MODE: !Ref ExecutionMode
       Tags:
         - Key: Project
           Value: aivar-tam-aid
@@ -396,6 +433,13 @@ Resources:
         DECK_PREFER_FALLBACK: !Ref DeckPreferFallback
         DEFAULT_TAM_ID: !Ref PortfolioSeedTamId
         STACK_PREFIX: !Ref PrefixName
+        EXECUTION_MODE: !Ref ExecutionMode
+        # Constructed name avoids a CFN cycle (SFN needs Runtime ARN for dispatcher).
+        COLLECT_STATE_MACHINE_ARN: !If
+          - IsMicrovm
+          - !Sub "arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${PrefixName}-collect"
+          - ""
+        MICROVM_CAP: !Sub "${MicrovmCap}"
       AgentRuntimeArtifact:
         ContainerConfiguration:
           ContainerUri: !Ref AgentImageUri
@@ -493,6 +537,192 @@ Resources:
         - Key: Managed-By
           Value: cloudformation
 
+  DispatcherRole:
+    Type: AWS::IAM::Role
+    Condition: IsMicrovm
+    Properties:
+      RoleName: !Sub "${PrefixName}-dispatcher-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: dispatcher-inline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - bedrock-agentcore:InvokeAgentRuntime
+                Resource: "*"
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+  DispatcherLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: IsMicrovm
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${PrefixName}-dispatcher"
+      RetentionInDays: 14
+
+  DispatcherFunction:
+    Type: AWS::Lambda::Function
+    Condition: IsMicrovm
+    DependsOn: AgentRuntime
+    Properties:
+      FunctionName: !Sub "${PrefixName}-dispatcher"
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: backend.dispatcher.handler.handler
+      Role: !GetAtt DispatcherRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: !Ref DispatcherLambdaKey
+      Environment:
+        Variables:
+          AGENT_RUNTIME_ARN: !GetAtt AgentRuntime.AgentRuntimeArn
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+  CollectStateMachineRole:
+    Type: AWS::IAM::Role
+    Condition: IsMicrovm
+    Properties:
+      RoleName: !Sub "${PrefixName}-collect-sfn-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: collect-sfn-inline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt DispatcherFunction.Arn
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+  CollectStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Condition: IsMicrovm
+    Properties:
+      StateMachineName: !Sub "${PrefixName}-collect"
+      StateMachineType: STANDARD
+      RoleArn: !GetAtt CollectStateMachineRole.Arn
+      DefinitionString: !Sub
+        - |
+          {
+            "Comment": "Per-account collect fan-out with waitForTaskToken",
+            "StartAt": "CollectMap",
+            "States": {
+              "CollectMap": {
+                "Type": "Map",
+                "ItemsPath": "$.tasks",
+                "MaxConcurrency": ${Cap},
+                "Iterator": {
+                  "StartAt": "Dispatch",
+                  "States": {
+                    "Dispatch": {
+                      "Type": "Task",
+                      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+                      "Parameters": {
+                        "FunctionName": "${DispatcherArn}",
+                        "Payload": {
+                          "taskToken.$": "$$.Task.Token",
+                          "kind.$": "$.kind",
+                          "account_id.$": "$.account_id",
+                          "member_ids.$": "$.member_ids",
+                          "job_id.$": "$.job_id",
+                          "tam_id.$": "$.tam_id",
+                          "period.$": "$.period",
+                          "period_start.$": "$.period_start",
+                          "period_end.$": "$.period_end"
+                        }
+                      },
+                      "TimeoutSeconds": 900,
+                      "Retry": [
+                        {
+                          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "States.Timeout"],
+                          "IntervalSeconds": 5,
+                          "MaxAttempts": 2,
+                          "BackoffRate": 2
+                        }
+                      ],
+                      "Catch": [
+                        {
+                          "ErrorEquals": ["States.ALL"],
+                          "ResultPath": "$.errorInfo",
+                          "Next": "MarkError"
+                        }
+                      ],
+                      "End": true
+                    },
+                    "MarkError": {
+                      "Type": "Pass",
+                      "Parameters": {
+                        "kind.$": "$.kind",
+                        "account_id.$": "$.account_id",
+                        "status": "error",
+                        "error.$": "$.errorInfo.Cause"
+                      },
+                      "End": true
+                    }
+                  }
+                },
+                "ResultPath": "$.results",
+                "End": true
+              }
+            }
+          }
+        - DispatcherArn: !GetAtt DispatcherFunction.Arn
+          Cap: !Ref MicrovmCap
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
 Outputs:
   CloudFrontURL:
     Value: !Sub "https://${CloudFrontDistribution.DomainName}"
@@ -508,3 +738,8 @@ Outputs:
     Value: !Ref PortfoliosTable
   FrontendBucketName:
     Value: !Ref FrontendBucket
+  CollectStateMachineArn:
+    Condition: IsMicrovm
+    Value: !Ref CollectStateMachine
+  ExecutionMode:
+    Value: !Ref ExecutionMode

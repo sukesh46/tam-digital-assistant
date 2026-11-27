@@ -6,12 +6,12 @@ from agent.pipeline.progress import STEP_DEFS, percent_for
 def test_eight_ui_steps_exact_labels() -> None:
     labels = [s.label for s in STEP_DEFS]
     assert labels == [
-        "Verifying access to your accounts",
+        "Checking access and account setup",
         "Collecting cost and commitments",
         "Collecting optimization and Trusted Advisor",
         "Collecting support cases",
         "Collecting inventory and security posture",
-        "Normalising data",
+        "Normalising data and computing facts",
         "Writing the deck",
         "Publishing your file",
     ]

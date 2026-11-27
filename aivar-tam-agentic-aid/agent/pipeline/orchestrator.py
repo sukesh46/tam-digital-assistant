@@ -4,18 +4,13 @@ from __future__ import annotations
 
 import logging
 import tempfile
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from agent.pipeline.build.deck_agent import build_deck
-from agent.pipeline.collectors.commitments import collect_commitments
-from agent.pipeline.collectors.cost_explorer import collect_cost
-from agent.pipeline.collectors.cost_opt_hub import collect_optimization
-from agent.pipeline.collectors.iam_security import collect_security
-from agent.pipeline.collectors.inventory import collect_inventory
-from agent.pipeline.collectors.support_cases import collect_support
-from agent.pipeline.collectors.trusted_advisor import collect_trusted_advisor
+from agent.pipeline.execution import build_tasks, run_collect
+from agent.pipeline.execution.merge import merge_envelopes
 from agent.pipeline.normalise.build_slide_data import build_slide_data
 from agent.pipeline.progress import Progress
 from agent.pipeline.publish import publish_pptx
@@ -25,21 +20,21 @@ from config.settings import load_settings
 log = logging.getLogger(__name__)
 
 
-def _to_dict(result) -> dict[str, Any]:
-    return {
-        "status": result.status,
-        "reason": result.reason,
-        "how_to_enable": result.how_to_enable,
-        "data": result.data,
-        "per_account": result.per_account,
-    }
-
-
 def run(payload: dict[str, Any]) -> None:
     settings = load_settings()
     job_id = str(payload["job_id"])
     tam_id = str(payload["tam_id"])
-    account_ids = [str(a) for a in payload["account_ids"]]
+    # Prefer explicit member list; fall back to legacy account_ids.
+    member_ids = [
+        str(a)
+        for a in (
+            payload.get("member_account_ids")
+            or payload.get("account_ids")
+            or []
+        )
+    ]
+    management_id = payload.get("management_id")
+    management_id = str(management_id) if management_id else None
     customer_name = str(payload["customer_name"])
     period = payload["period"]
     start = date.fromisoformat(period["start"][:10])
@@ -47,101 +42,68 @@ def run(payload: dict[str, Any]) -> None:
 
     progress = Progress(job_id)
     progress.set_running()
-    progress.event("info", "Review started")
+    progress.event(
+        "info",
+        f"Review started (execution_mode={settings.EXECUTION_MODE})",
+    )
 
     try:
-        if len(account_ids) > 20:
+        if len(member_ids) > settings.MAX_ACCOUNTS:
             raise ValueError("too many accounts")
+        if not member_ids:
+            raise ValueError("at least one member account is required")
 
         progress.step("assume_roles").start()
         clear_cache()
-        sessions = {}
-        for aid in account_ids:
-            sessions[aid] = get_session_for(aid, tam_id)
-            sessions[aid].client("sts", region_name=settings.AWS_REGION).get_caller_identity()
-        progress.step("assume_roles").done(f"{len(account_ids)} account(s)")
-        payer = sessions[account_ids[0]]
+        # Probe access for members (and management when Mode 1).
+        probe_ids = list(member_ids)
+        if management_id and management_id not in probe_ids:
+            probe_ids.append(management_id)
+        for aid in probe_ids:
+            sess = get_session_for(aid, tam_id)
+            sess.client("sts", region_name=settings.AWS_REGION).get_caller_identity()
+        progress.step("assume_roles").done(f"{len(probe_ids)} account(s)")
 
-        def ce():
-            return payer.client("ce", region_name=settings.CE_REGION)
-
-        def sp():
-            return payer.client("savingsplans", region_name=settings.CE_REGION)
-
-        def coh():
-            return payer.client("cost-optimization-hub", region_name=settings.COH_REGION)
-
-        def support(aid: str):
-            return sessions[aid].client("support", region_name=settings.SUPPORT_REGION)
-
-        def ta(aid: str):
-            return sessions[aid].client(
-                "trustedadvisor", region_name=settings.TRUSTED_ADVISOR_REGION
-            )
-
-        def iam(aid: str):
-            return sessions[aid].client("iam", region_name=settings.AWS_REGION)
-
-        progress.step("collect_cost").start()
-        cost = collect_cost(
-            client_factory=ce, account_ids=account_ids, start=start, end=end
+        tasks = build_tasks(member_ids=member_ids, management_id=management_id)
+        progress.step("collect_cost").start(
+            f"{settings.EXECUTION_MODE}: {len(tasks)} task(s)"
         )
-        commitments = collect_commitments(
-            ce_client_factory=ce, sp_client_factory=sp, start=start, end=end
+        results = run_collect(
+            tasks,
+            job_id=job_id,
+            tam_id=tam_id,
+            start=start,
+            end=end,
+            period={"start": period["start"], "end": period["end"]},
         )
+        errors = [r for r in results.values() if r.status != "ok"]
         progress.step("collect_cost").done(
-            f"cost={cost.status} commitments={commitments.status}"
+            f"tasks_ok={len(results) - len(errors)}/{len(results)}"
         )
-        if cost.data and cost.data.get("ce_calls"):
-            progress.event("info", f"Cost Explorer calls: {cost.data['ce_calls']}")
-
+        # Remaining collect UI steps are informational once units finished.
         progress.step("collect_opt_ta").start()
-        optimization = collect_optimization(client_factory=coh)
-        trusted = collect_trusted_advisor(
-            ta_client_factory=ta,
-            support_client_factory=support,
-            account_ids=account_ids,
-        )
-        progress.step("collect_opt_ta").done(
-            f"opt={optimization.status} ta={trusted.status}"
-        )
-
+        progress.step("collect_opt_ta").done("included in collect units")
         progress.step("collect_support").start()
-        support_res = collect_support(
-            client_factory=support,
-            account_ids=account_ids,
-            after=datetime(start.year, start.month, start.day, tzinfo=timezone.utc),
-        )
-        progress.step("collect_support").done(support_res.status)
-
+        progress.step("collect_support").done("included in collect units")
         progress.step("collect_inv_sec").start()
-        inventory = collect_inventory(
-            session_factory=lambda aid: get_session_for(aid, tam_id),
-            account_ids=account_ids,
-            home_region=settings.AWS_REGION,
-        )
-        security = collect_security(client_factory=iam, account_ids=account_ids)
-        progress.step("collect_inv_sec").done(
-            f"inventory={inventory.status} security={security.status}"
-        )
+        progress.step("collect_inv_sec").done("included in collect units")
 
-        raw = {
-            "cost": _to_dict(cost),
-            "commitments": _to_dict(commitments),
-            "optimization": _to_dict(optimization),
-            "trusted_advisor": _to_dict(trusted),
-            "support": _to_dict(support_res),
-            "inventory": _to_dict(inventory),
-            "security": _to_dict(security),
+        raw = merge_envelopes(
+            job_id=job_id,
+            member_ids=member_ids,
+            management_id=management_id,
+        )
+        sources = {
+            k: {"status": v.get("status", "error"), "reason": v.get("reason", "")}
+            for k, v in raw.items()
         }
-        sources = {k: {"status": v["status"], "reason": v.get("reason", "")} for k, v in raw.items()}
         progress.set_sources(sources)
 
         progress.step("normalise").start()
         slide_data = build_slide_data(
             raw,
             customer_name=customer_name,
-            account_ids=account_ids,
+            account_ids=member_ids,
             period_start=start.isoformat(),
             period_end=end.isoformat(),
         )
@@ -172,10 +134,11 @@ def run(payload: dict[str, Any]) -> None:
                 build_mode=str(build_result["build_mode"]),
                 slide_data=slide_data,
             )
+            result["execution_mode"] = settings.EXECUTION_MODE
             progress.step("publish").done(result["s3_key"].rsplit("/", 1)[-1])
             progress.succeed(result)
             progress.event("info", "Review completed")
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         log.exception("pipeline failed job_id=%s", job_id)
         progress.fail("Review failed; please retry")
         progress.event("error", "pipeline failed")

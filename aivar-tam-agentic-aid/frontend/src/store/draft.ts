@@ -2,10 +2,15 @@ import { create } from 'zustand'
 import { lastQuarter } from '../lib/period'
 
 interface DraftState {
-  accountIds: string[]
+  customerId: string
   customerName: string
+  /** Empty string = Mode 2 (none). */
+  managementId: string
+  accountIds: string[]
   periodStart: string
   periodEnd: string
+  selectCustomer: (id: string, name: string) => void
+  setManagementId: (id: string) => void
   toggleAccount: (id: string) => void
   setAccounts: (ids: string[]) => void
   setCustomerName: (name: string) => void
@@ -16,10 +21,20 @@ interface DraftState {
 const initial = lastQuarter()
 
 export const useDraft = create<DraftState>((set) => ({
-  accountIds: [],
+  customerId: '',
   customerName: '',
+  managementId: '',
+  accountIds: [],
   periodStart: initial.start,
   periodEnd: initial.end,
+  selectCustomer: (customerId, customerName) =>
+    set({
+      customerId,
+      customerName,
+      managementId: '',
+      accountIds: [],
+    }),
+  setManagementId: (managementId) => set({ managementId }),
   toggleAccount: (id) =>
     set((s) => {
       if (s.accountIds.includes(id)) {
@@ -34,8 +49,10 @@ export const useDraft = create<DraftState>((set) => ({
   reset: () => {
     const q = lastQuarter()
     set({
-      accountIds: [],
+      customerId: '',
       customerName: '',
+      managementId: '',
+      accountIds: [],
       periodStart: q.start,
       periodEnd: q.end,
     })

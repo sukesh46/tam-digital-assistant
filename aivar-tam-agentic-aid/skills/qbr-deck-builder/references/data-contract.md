@@ -9,11 +9,21 @@ Every section has the same envelope:
   "reason": "human readable, present when status != ok",
   "how_to_enable": "one sentence, present when status == insufficient",
   "as_of": "2026-11-26T08:00:00Z",
-  "data": { }
+  "data": { },
+  "facts": [
+    {"id": "cost.mom_change", "text": "Spend fell 8.3% month over month, to $11.0K.",
+     "value": "-8.3", "unit": "%", "direction": "down", "source": "cost", "severity": "watch"}
+  ],
+  "profile": {
+    "has_data": true, "row_count": 5, "pages_needed": 1, "truncated_count": 0,
+    "series_count": 1, "categories_count": 3, "max_label_len": 12, "period_points": 3
+  }
 }
 ```
 
 Read `section["status"]` BEFORE touching `section["data"]`.
+Every number you write must appear in a fact's `text` (see `facts-and-insights.md`).
+`profile` describes shape only — use it with the slide plan; do not invent rows.
 
 ## Sections and their `data` shapes
 

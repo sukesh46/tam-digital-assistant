@@ -91,6 +91,23 @@ def test_malformed_section_becomes_error_not_job_failure() -> None:
     assert model.commitments.status in {"ok", "insufficient", "error"}
 
 
+def test_slide_data_includes_facts_and_profile() -> None:
+    raw = _load("raw_all_ok.json")
+    slide = build_slide_data(
+        raw,
+        customer_name="Acme",
+        account_ids=["111122223333"],
+        period_start="2026-07-01",
+        period_end="2026-09-30",
+    )
+    model = SlideData.model_validate(slide)
+    assert model.cost.facts
+    assert any(f.id == "cost.mom_change" for f in model.cost.facts)
+    assert model.cost.profile is not None
+    assert model.cost.profile.has_data is True
+    assert model.cost.profile.period_points == 3
+
+
 def test_top_services_bucket_other() -> None:
     raw = _load("raw_all_ok.json")
     # Inject many services

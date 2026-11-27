@@ -1,4 +1,4 @@
-"""Phase 4 — run collectors via assumed read-only role; write slide_data.json."""
+"""Phase 5 — run collectors via assumed read-only role; write slide_data.json."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--account-id", required=True)
     parser.add_argument("--customer-name", default="Test customer")
     parser.add_argument("--tam-id", default=settings.DEFAULT_TAM_ID)
-    parser.add_argument("--out-dir", type=Path, default=ROOT / "out" / "phase4")
+    parser.add_argument("--out-dir", type=Path, default=ROOT / "out" / "phase5")
     args = parser.parse_args(argv)
 
     account_id = args.account_id.strip()
@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     start, end = default_period()
     clear_cache()
     log.info(
-        "phase4_collect account=****%s period=%s..%s role=%s",
+        "phase5_collect account=****%s period=%s..%s role=%s",
         account_id[-4:],
         start,
         end,
@@ -162,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     raw_path.write_text(json.dumps(raw, indent=2, default=str), encoding="utf-8")
     slide_path.write_text(json.dumps(slide, indent=2), encoding="utf-8")
 
-    print("=== Phase 4 collect summary ===")
+    print("=== Phase 5 collect summary ===")
     print(f"period: {start} .. {end}")
     print(f"wrote: {slide_path}")
     for key in (

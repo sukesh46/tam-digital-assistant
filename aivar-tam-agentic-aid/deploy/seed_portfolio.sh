@@ -3,6 +3,7 @@ set -euo pipefail
 PROFILE="${AWS_PROFILE:-default}"
 REGION="${AWS_REGION:-ap-south-1}"
 PREFIX="${STACK_PREFIX:-aivar-tam-aid}"
+# Must match infra/10-app.yaml PortfolioSeedTamId / Lambda DEFAULT_TAM_ID.
 TAM_ID="${DEFAULT_TAM_ID:-tam-sukesh}"
 
 ACCOUNT="$(aws sts get-caller-identity --profile "$PROFILE" --query Account --output text)"
@@ -20,5 +21,11 @@ if [[ "${YES:-0}" != "1" ]]; then
 fi
 
 aws dynamodb put-item --profile "$PROFILE" --region "$REGION" --table-name "$TABLE" \
-  --item "{\"tam_id\":{\"S\":\"${TAM_ID}\"},\"account_ids\":{\"L\":[{\"S\":\"${ACCOUNT}\"}]}}"
+  --item "{
+    \"tam_id\":{\"S\":\"${TAM_ID}\"},
+    \"customer_id\":{\"S\":\"cust-personal\"},
+    \"customer_name\":{\"S\":\"Sukesh test\"},
+    \"account_ids\":{\"L\":[{\"S\":\"${ACCOUNT}\"}]},
+    \"member_account_ids\":{\"L\":[{\"S\":\"${ACCOUNT}\"}]}
+  }"
 echo "seed_portfolio DONE"

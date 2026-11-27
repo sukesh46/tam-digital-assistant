@@ -1,0 +1,60 @@
+"""Collector execution backends: threads | microvm."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+from agent.pipeline.execution.types import Task, TaskResult
+from config.settings import load_settings
+
+
+def build_tasks(
+    *,
+    member_ids: list[str],
+    management_id: str | None,
+) -> list[Task]:
+    tasks: list[Task] = []
+    if management_id:
+        tasks.append(
+            Task(
+                kind="collect_payer",
+                account_id=management_id,
+                member_ids=tuple(member_ids),
+                label="payer",
+            )
+        )
+    for aid in member_ids:
+        tasks.append(Task(kind="collect_account", account_id=aid, label=aid))
+    return tasks
+
+
+def run_collect(
+    tasks: list[Task],
+    *,
+    job_id: str,
+    tam_id: str,
+    start: date,
+    end: date,
+    period: dict[str, str],
+) -> dict[str, TaskResult]:
+    settings = load_settings()
+    if settings.EXECUTION_MODE == "microvm":
+        from agent.pipeline.execution import microvm
+
+        return microvm.run_tasks(
+            tasks,
+            job_id=job_id,
+            tam_id=tam_id,
+            start=start,
+            end=end,
+            period=period,
+        )
+    from agent.pipeline.execution import threads
+
+    return threads.run_tasks(
+        tasks, job_id=job_id, tam_id=tam_id, start=start, end=end
+    )
+
+
+__all__ = ["Task", "TaskResult", "build_tasks", "run_collect"]

@@ -3,31 +3,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 
 from agent.pipeline.collectors import reasons
+from agent.pipeline.collectors.registry import SOURCE_KEYS, scope_for
+from agent.pipeline.normalise.facts import build_cost_facts
 from agent.pipeline.normalise.formatters import format_money, format_pct
+from agent.pipeline.normalise.profile import build_profile
 from agent.pipeline.normalise.schema import Section, SlideData
 
-SOURCE_KEYS = (
-    "cost",
-    "commitments",
-    "optimization",
-    "trusted_advisor",
-    "support",
-    "inventory",
-    "security",
-)
-
-SOURCE_SCOPE = {
-    "cost": "payer",
-    "commitments": "payer",
-    "optimization": "payer",
-    "trusted_advisor": "per-account",
-    "support": "per-account",
-    "inventory": "per-account",
-    "security": "per-account",
-}
+SOURCE_SCOPE = {k: scope_for(k) for k in SOURCE_KEYS}
 
 
 def _now() -> str:
@@ -41,14 +27,57 @@ def _envelope(
     reason: str = "",
     how_to_enable: str = "",
     as_of: str | None = None,
+    facts: list[dict[str, Any]] | None = None,
+    profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "status": status,
         "reason": reason,
         "how_to_enable": how_to_enable,
         "as_of": as_of or _now(),
         "data": data or {},
+        "facts": facts or [],
+        "profile": profile,
     }
+    return out
+
+
+def _profile_for_section(section: dict[str, Any]) -> dict[str, Any]:
+    data = section.get("data") or {}
+    status_ok = section.get("status") == "ok"
+    rows: list[Any] = []
+    series: dict[str, list[Any]] = {}
+    categories: list[Any] = []
+    if "by_account" in data:
+        rows = list((data.get("by_account") or {}).get("rows") or [])
+    if "top" in data:
+        rows = list((data.get("top") or {}).get("rows") or [])
+    if "recent" in data:
+        rows = list((data.get("recent") or {}).get("rows") or [])
+    if "ec2" in data:
+        rows = list((data.get("ec2") or {}).get("rows") or [])
+    if "flagged" in data:
+        rows = list((data.get("flagged") or {}).get("rows") or [])
+    if "iam" in data:
+        rows = list((data.get("iam") or {}).get("rows") or [])
+    if "monthly" in data:
+        series = dict((data.get("monthly") or {}).get("series") or {})
+        categories = list((data.get("monthly") or {}).get("categories") or [])
+    elif "by_service" in data:
+        series = dict((data.get("by_service") or {}).get("series") or {})
+        categories = list((data.get("by_service") or {}).get("categories") or [])
+    elif "series" in data and "categories" in data:
+        series = dict(data.get("series") or {})
+        categories = list(data.get("categories") or [])
+    elif "by_category" in data:
+        series = dict((data.get("by_category") or {}).get("series") or {})
+        categories = list((data.get("by_category") or {}).get("categories") or [])
+    return build_profile(
+        has_data=status_ok and bool(data),
+        rows=rows,
+        series=series,
+        categories=categories,
+    ).to_dict()
 
 
 def _top_n_services(series: dict[str, list[float]], n: int = 5) -> dict[str, list[float]]:
@@ -376,6 +405,35 @@ def build_slide_data(
         account_ids=account_ids,
     )
     coverage = _build_coverage(built)
+
+    # Facts (C11) from monthly totals when cost is ok.
+    cost_facts: list[dict[str, Any]] = []
+    if cost["status"] == "ok":
+        monthly = (cost.get("data") or {}).get("monthly") or {}
+        cats = list(monthly.get("categories") or [])
+        totals_raw = list((monthly.get("series") or {}).get("Total") or [])
+        totals = [
+            Decimal(str(v)) if v is not None else None for v in totals_raw
+        ]
+        cost_facts = [f.to_dict() for f in build_cost_facts(monthly_totals=totals, months=cats)]
+    cost["facts"] = cost_facts
+    cost["profile"] = _profile_for_section(cost)
+
+    for key, section in built.items():
+        if key == "cost":
+            continue
+        section["facts"] = section.get("facts") or []
+        section["profile"] = _profile_for_section(section)
+
+    executive["facts"] = cost_facts[:1]
+    executive["profile"] = _profile_for_section(executive)
+    coverage["facts"] = []
+    coverage["profile"] = build_profile(
+        has_data=True,
+        rows=list((coverage.get("data") or {}).get("rows") or []),
+        series={},
+        categories=[],
+    ).to_dict()
 
     slide = {
         "meta": {

@@ -31,7 +31,7 @@ export function friendlyStageTitle(stage: string | undefined): string {
   if (full) {
     // Shorten for the large KPI: first meaningful phrase
     if (stage.startsWith('collect_')) return 'Collecting'
-    if (stage === 'assume_roles') return 'Verifying'
+    if (stage === 'assume_roles') return 'Checking'
     if (stage === 'normalise') return 'Preparing'
     if (stage === 'build') return 'Writing'
     if (stage === 'publish') return 'Publishing'

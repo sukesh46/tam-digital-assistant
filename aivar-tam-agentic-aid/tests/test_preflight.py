@@ -50,3 +50,19 @@ def test_secret_scan_invoked_by_preflight_script() -> None:
     text = (ROOT / "deploy" / "preflight.sh").read_text(encoding="utf-8")
     assert "secret_scan.py" in text
     assert "preflight_checks.py" in text
+
+
+def test_system_interpreter_id_and_pptx_check_in_source() -> None:
+    """v2 VERIFY: system interpreter + import pptx must be exercised in preflight."""
+    assert pc.SYSTEM_INTERPRETER_ID == "aws.codeinterpreter.v1"
+    src = Path(pc.__file__).read_text(encoding="utf-8")
+    assert "import pptx" in src
+    assert "sessionTimeoutSeconds" in src
+    assert "writeFiles" in src
+    assert "executeCode" in src
+
+
+def test_base_stack_script_deploys_00_base() -> None:
+    """deploy.sh / phase scripts must target infra/00-base.yaml."""
+    deploy = (ROOT / "deploy" / "deploy.sh").read_text(encoding="utf-8")
+    assert "00-base.yaml" in deploy

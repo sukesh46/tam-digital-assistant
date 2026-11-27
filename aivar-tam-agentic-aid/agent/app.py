@@ -1,4 +1,4 @@
-"""AgentCore Runtime entrypoint — accept invoke, run pipeline async."""
+"""AgentCore Runtime entrypoint — full job or collect worker microVM."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ try:
 except ImportError:  # package layout varies by version
     from bedrock_agentcore import BedrockAgentCoreApp
 
+from agent.pipeline.execution.worker import run_collect_worker
 from agent.pipeline.orchestrator import run as run_pipeline
 from agent.pipeline.progress import Progress
 
@@ -23,11 +24,11 @@ _job_locks: dict[str, threading.Lock] = {}
 _job_locks_guard = threading.Lock()
 
 
-def _lock_for(job_id: str) -> threading.Lock:
+def _lock_for(key: str) -> threading.Lock:
     with _job_locks_guard:
-        if job_id not in _job_locks:
-            _job_locks[job_id] = threading.Lock()
-        return _job_locks[job_id]
+        if key not in _job_locks:
+            _job_locks[key] = threading.Lock()
+        return _job_locks[key]
 
 
 def _parse_payload(payload: Any) -> dict[str, Any]:
@@ -36,8 +37,7 @@ def _parse_payload(payload: Any) -> dict[str, Any]:
     if isinstance(payload, str):
         return json.loads(payload)
     if isinstance(payload, dict):
-        # Some runtimes wrap as {"payload": "..."} or pass through
-        if "job_id" in payload:
+        if "job_id" in payload or "kind" in payload:
             return payload
         inner = payload.get("payload") or payload.get("input") or payload
         if isinstance(inner, (bytes, bytearray, str)):
@@ -50,33 +50,45 @@ def _parse_payload(payload: Any) -> dict[str, Any]:
 @app.entrypoint
 def entrypoint(payload: Any):
     data = _parse_payload(payload)
+    kind = str(data.get("kind") or "job")
     job_id = str(data.get("job_id") or "")
     if not job_id:
         return {"accepted": False, "error": "missing job_id"}
 
-    lock = _lock_for(job_id)
-    if not lock.acquire(blocking=False):
-        return {"accepted": False, "error": "job already running", "job_id": job_id}
+    # Collect workers are one microVM per account; do not share the job lock.
+    if kind in {"collect_account", "collect_payer"}:
+        lock_key = f"worker:{job_id}:{data.get('account_id')}"
+    else:
+        lock_key = f"job:{job_id}"
 
-    task_id = app.add_async_task("qbr_pipeline")
+    lock = _lock_for(lock_key)
+    if not lock.acquire(blocking=False):
+        return {"accepted": False, "error": "already running", "job_id": job_id}
+
+    task_name = "collect_worker" if kind.startswith("collect_") else "qbr_pipeline"
+    task_id = app.add_async_task(task_name)
 
     def worker() -> None:
         try:
-            run_pipeline(data)
+            if kind in {"collect_account", "collect_payer"}:
+                run_collect_worker(data)
+            else:
+                run_pipeline(data)
         except Exception:  # noqa: BLE001
-            log.exception("unhandled pipeline error job_id=%s", job_id)
-            try:
-                Progress(job_id).fail("Review failed; please retry")
-            except Exception:  # noqa: BLE001
-                log.exception("could not mark job failed")
+            log.exception("unhandled pipeline error job_id=%s kind=%s", job_id, kind)
+            if not kind.startswith("collect_"):
+                try:
+                    Progress(job_id).fail("Review failed; please retry")
+                except Exception:  # noqa: BLE001
+                    log.exception("could not mark job failed")
         finally:
             try:
                 app.complete_async_task(task_id)
             finally:
                 lock.release()
 
-    threading.Thread(target=worker, daemon=True, name=f"qbr-{job_id[:8]}").start()
-    return {"accepted": True, "job_id": job_id}
+    threading.Thread(target=worker, daemon=True, name=f"aivar-{job_id[:8]}").start()
+    return {"accepted": True, "job_id": job_id, "kind": kind}
 
 
 if __name__ == "__main__":

@@ -1,8 +1,9 @@
-import type {
-  CreateJobBody,
-  HealthResponse,
-  Job,
-  PortfolioResponse,
+import {
+  ApiError,
+  type CreateJobBody,
+  type HealthResponse,
+  type Job,
+  type PortfolioResponse,
 } from './types'
 
 let cachedBase: string | null = null
@@ -36,15 +37,21 @@ async function request<T>(
     },
   })
   const text = await res.text()
-  let body: unknown = {}
+  let body: Record<string, unknown> = {}
   try {
-    body = text ? JSON.parse(text) : {}
+    body = text ? (JSON.parse(text) as Record<string, unknown>) : {}
   } catch {
     body = { error: text || res.statusText }
   }
   if (!res.ok) {
-    const err = body as { error?: string }
-    throw new Error(err.error || `Request failed (${res.status})`)
+    const offending = body.offending_ids
+    throw new ApiError(String(body.error || `Request failed (${res.status})`), {
+      status: res.status,
+      code: typeof body.code === 'string' ? body.code : undefined,
+      offending_ids: Array.isArray(offending)
+        ? offending.map(String)
+        : [],
+    })
   }
   return body as T
 }

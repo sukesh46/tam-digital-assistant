@@ -167,10 +167,9 @@ def fallback_snippet(section_key: str, slide_data: dict[str, Any]) -> str:
                     f"{data.get('sources_ok', 0)}/{data.get('sources_total', 7)}",
                 ),
             ]
-            lines.append("s = new_slide('Title Only_1'); set_title(s, 'Executive summary')")
-            lines.append(f"add_kpi_row(s, {kpis!r})")
             lines.append(
-                "add_insights_box(s, ['Figures come only from collected sources.',"
+                f"slide_kpi_with_insights('Executive summary', {kpis!r}, "
+                "['Figures come only from collected sources.',"
                 "'Unavailable sources are listed on the coverage slide.'])"
             )
         else:

@@ -1,0 +1,68 @@
+"""Phase 5 — customer readonly CFN template contract (TDD)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE = ROOT / "infra" / "20-customer-readonly.yaml"
+
+
+def _load_cfn(path: Path) -> dict:
+    class CfnLoader(yaml.SafeLoader):
+        pass
+
+    def _construct(loader: yaml.SafeLoader, tag_suffix: str, node: yaml.Node):
+        if isinstance(node, yaml.ScalarNode):
+            return {"Fn": tag_suffix, "Value": loader.construct_scalar(node)}
+        if isinstance(node, yaml.SequenceNode):
+            return {"Fn": tag_suffix, "Value": loader.construct_sequence(node)}
+        return {"Fn": tag_suffix, "Value": loader.construct_mapping(node)}
+
+    CfnLoader.add_multi_constructor("!", _construct)
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=CfnLoader)
+
+
+def test_customer_readonly_defaults_and_params() -> None:
+    doc = _load_cfn(TEMPLATE)
+    params = doc["Parameters"]
+    assert params["RoleName"]["Default"] == "AivarTAM-ReadOnly-Review"
+    assert "AgentAccountId" in params
+    assert "ExternalId" in params
+    assert params["ExternalId"].get("NoEcho") is True
+
+
+def test_customer_readonly_least_privilege_and_external_id_trust() -> None:
+    doc = _load_cfn(TEMPLATE)
+    role = doc["Resources"]["ReadOnlyReviewRole"]
+    assert role["Type"] == "AWS::IAM::Role"
+    assert role["Properties"]["MaxSessionDuration"] == 3600
+    assert "ManagedPolicyArns" not in role["Properties"]
+
+    trust = role["Properties"]["AssumeRolePolicyDocument"]
+    stmt = trust["Statement"][0]
+    assert stmt["Action"] == "sts:AssumeRole"
+    assert "sts:ExternalId" in stmt["Condition"]["StringEquals"]
+
+    policy = role["Properties"]["Policies"][0]["PolicyDocument"]
+    actions: set[str] = set()
+    for s in policy["Statement"]:
+        acts = s["Action"]
+        if isinstance(acts, str):
+            actions.add(acts)
+        else:
+            actions.update(acts)
+    for required in (
+        "ce:Get*",
+        "savingsplans:Describe*",
+        "cost-optimization-hub:List*",
+        "support:DescribeCases",
+        "ec2:DescribeInstances",
+        "iam:GetCredentialReport",
+        "organizations:ListAccounts",
+        "organizations:DescribeOrganization",
+        "sts:GetCallerIdentity",
+    ):
+        assert required in actions

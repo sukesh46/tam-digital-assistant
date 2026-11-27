@@ -1,0 +1,144 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Aivar x TAM Agentic Aid — customer-deployed read-only review role
+  (AivarTAM-ReadOnly-Review). Hand this template to customers; they run it in
+  every account to be reviewed (management and members). Owner Sukesh.
+
+Parameters:
+  AgentAccountId:
+    Type: String
+    Description: AWS account ID where the Aivar TAM Aid app (runtime role) is deployed.
+    AllowedPattern: "^[0-9]{12}$"
+  ExternalId:
+    Type: String
+    Description: Unique ExternalId issued by the app operator for this customer. Never reuse across customers.
+    MinLength: 8
+    MaxLength: 1224
+    NoEcho: true
+  RoleName:
+    Type: String
+    Default: AivarTAM-ReadOnly-Review
+    Description: Must match the app's READONLY_ROLE_NAME setting.
+  OwnerTag:
+    Type: String
+    Default: Customer
+  RuntimeRoleName:
+    Type: String
+    Default: aivar-tam-aid-runtime-role
+    Description: Name of the runtime role in the agent account.
+
+Resources:
+  ReadOnlyReviewRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # MEMBER / MANAGEMENT ACCOUNT MODE (default for this template)
+          - Sid: AllowAgentRuntimeWithExternalId
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AgentAccountId}:role/${RuntimeRoleName}"
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                sts:ExternalId: !Ref ExternalId
+          # --- SAME-ACCOUNT TEST MODE (uncomment and comment the statement above) ---
+          # Principal uses account root + PrincipalArn condition to avoid a circular
+          # trust between this role and the runtime role.
+          # - Sid: AllowSameAccountRuntime
+          #   Effect: Allow
+          #   Principal:
+          #     AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"
+          #   Action: sts:AssumeRole
+          #   Condition:
+          #     ArnEquals:
+          #       aws:PrincipalArn: !Sub "arn:aws:iam::${AWS::AccountId}:role/${RuntimeRoleName}"
+      Policies:
+        - PolicyName: !Sub "${RoleName}-inline"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: CostExplorerRead
+                Effect: Allow
+                Action:
+                  - ce:Get*
+                  - ce:List*
+                  - ce:Describe*
+                Resource: "*"
+              - Sid: SavingsPlansRead
+                Effect: Allow
+                Action:
+                  - savingsplans:Describe*
+                Resource: "*"
+              - Sid: CostOptimizationHubRead
+                Effect: Allow
+                Action:
+                  - cost-optimization-hub:List*
+                  - cost-optimization-hub:Get*
+                Resource: "*"
+              - Sid: TrustedAdvisorRead
+                Effect: Allow
+                Action:
+                  - trustedadvisor:List*
+                  - trustedadvisor:Get*
+                Resource: "*"
+              - Sid: SupportRead
+                Effect: Allow
+                Action:
+                  - support:DescribeTrustedAdvisor*
+                  - support:DescribeCases
+                  - support:DescribeSeverityLevels
+                Resource: "*"
+              - Sid: ComputeInventoryRead
+                Effect: Allow
+                Action:
+                  - ec2:DescribeInstances
+                  - ec2:DescribeRegions
+                  - rds:DescribeDBInstances
+                  - rds:DescribeDBClusters
+                  - eks:ListClusters
+                  - eks:DescribeCluster
+                  - elasticache:DescribeCacheClusters
+                  - elasticache:DescribeReplicationGroups
+                Resource: "*"
+              - Sid: IamSecurityRead
+                Effect: Allow
+                Action:
+                  - iam:GetAccountSummary
+                  - iam:GetAccountPasswordPolicy
+                  - iam:GenerateCredentialReport
+                  - iam:GetCredentialReport
+                  - iam:ListAccountAliases
+                Resource: "*"
+              - Sid: OrganizationsReadOptional
+                Effect: Allow
+                Action:
+                  - organizations:ListAccounts
+                  - organizations:DescribeOrganization
+                Resource: "*"
+              - Sid: StsIdentity
+                Effect: Allow
+                Action:
+                  - sts:GetCallerIdentity
+                Resource: "*"
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
+Outputs:
+  ReadOnlyRoleArn:
+    Description: ARN of the customer read-only review role
+    Value: !GetAtt ReadOnlyReviewRole.Arn
+  ReadOnlyRoleName:
+    Value: !Ref ReadOnlyReviewRole
+  AgentAccountId:
+    Value: !Ref AgentAccountId

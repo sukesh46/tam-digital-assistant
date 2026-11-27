@@ -8,8 +8,9 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
-from agent.pipeline.build.fallback import SECTION_PLAN, expected_slides_for, fallback_snippet
+from agent.pipeline.build.fallback import expected_slides_for, fallback_snippet
 from agent.pipeline.build.interpreter import InterpreterSession, upload_build_inputs
+from agent.pipeline.build.plan import build_plan, plan_as_prompt_lines
 from agent.pipeline.build.prompts import fenced_instruction, system_prompt, user_prompt_for_section
 from config.settings import load_settings
 
@@ -27,6 +28,8 @@ def _load_inline_skill() -> str:
         (SKILL_ROOT / "references" / "deck-structure.md").read_text(encoding="utf-8"),
         (SKILL_ROOT / "references" / "python-pptx-rules.md").read_text(encoding="utf-8"),
         (SKILL_ROOT / "references" / "insufficient-data.md").read_text(encoding="utf-8"),
+        (SKILL_ROOT / "references" / "facts-and-insights.md").read_text(encoding="utf-8"),
+        (SKILL_ROOT / "references" / "visual-selection.md").read_text(encoding="utf-8"),
     ]
     # Trim data-contract — keep first ~120 lines
     dc = (SKILL_ROOT / "references" / "data-contract.md").read_text(encoding="utf-8")
@@ -93,16 +96,24 @@ def _section_json(slide_data: dict[str, Any], keys: tuple[str, ...]) -> dict[str
     return {k: slide_data.get(k) for k in keys}
 
 
-def _slide_count(session: InterpreterSession) -> int:
-    out = session.execute(
-        "from build_helpers import slide_count\nprint('SLIDE_COUNT', slide_count())\n"
-    )
+def parse_slide_count(out: str) -> int:
+    """Parse interpreter stdout/event JSON for a slide_count print."""
     m = re.search(r"SLIDE_COUNT['\"]?\s*[:=]?\s*(\d+)", out)
     if not m:
-        m = re.search(r"SLIDE_COUNT\s+(\d+)", out)
+        m = re.search(r"SLIDE_COUNT(?:\\n|\s)+(\d+)", out)
     if not m:
         raise RuntimeError(f"could not parse slide_count from {out[:400]}")
     return int(m.group(1))
+
+
+def _slide_count(session: InterpreterSession) -> int:
+    # Print on one line; still accept a newline between label and value
+    # (some CI runtimes pretty-print stdout).
+    out = session.execute(
+        "from build_helpers import slide_count\n"
+        "print('SLIDE_COUNT=' + str(slide_count()))\n"
+    )
+    return parse_slide_count(out)
 
 
 def build_deck(
@@ -110,7 +121,7 @@ def build_deck(
     *,
     out_pptx: Path,
     profile: str | None = None,
-    prefer_fallback: bool = False,
+    prefer_fallback: bool | None = None,
     max_model_retries: int = 2,
 ) -> dict[str, Any]:
     """
@@ -119,10 +130,13 @@ def build_deck(
     Returns result metadata including build_mode and slide_count.
     """
     settings = load_settings()
+    if prefer_fallback is None:
+        prefer_fallback = settings.DECK_PREFER_FALLBACK == "1"
     template = SKILL_ROOT / "assets" / "template.pptx"
     helpers = SKILL_ROOT / "scripts" / "build_helpers.py"
     skill_text = _load_inline_skill() if settings.SKILL_MODE == "inline" else ""
     sys_p = system_prompt(skill_text=skill_text)
+    plan = build_plan(slide_data)
 
     session = InterpreterSession(profile=profile)
     used_fallback = 0
@@ -144,21 +158,24 @@ def build_deck(
         customer = str(meta.get("customer") or "Customer")
         period = str(meta.get("period_label") or "")
 
-        for spec in SECTION_PLAN:
+        for section in plan:
             before = _slide_count(session)
             snippet: str | None = None
             source: str = "fallback"
+            slide_lines = plan_as_prompt_lines(section)
+            forms = [s.form for s in section.slides]
 
             if not prefer_fallback and settings.CODE_PROTOCOL in {"tool", "fenced"}:
-                # Phase 5: fenced Converse (tool/Strands path added when runtime lands).
+                # Fenced Converse path (Strands tool calling when runtime lands).
                 for attempt in range(max_model_retries):
                     try:
                         user = user_prompt_for_section(
-                            name=spec.key,
-                            slides=list(spec.slides),
-                            section_json=_section_json(slide_data, spec.data_keys),
+                            name=section.key,
+                            slides=slide_lines,
+                            section_json=_section_json(slide_data, section.data_keys),
                             customer_name=customer,
                             period_label=period,
+                            forms=forms,
                         )
                         text = _converse_fenced(profile=profile, system=sys_p, user=user)
                         raw_snip = _extract_fenced_python(text)
@@ -181,12 +198,11 @@ def build_deck(
                     except Exception as exc:  # noqa: BLE001
                         log.warning(
                             "model section=%s attempt=%s failed: %s",
-                            spec.key,
+                            section.key,
                             attempt + 1,
                             exc,
                         )
                         snippet = None
-                        # If model wiped the deck, restart and rebuild prior sections via fallback
                         try:
                             cur = _slide_count(session)
                         except Exception:  # noqa: BLE001
@@ -197,8 +213,8 @@ def build_deck(
                                 "from build_helpers import *\nprint(start_deck())\n",
                                 clear_context=True,
                             )
-                            for prior in SECTION_PLAN:
-                                if prior.key == spec.key:
+                            for prior in plan:
+                                if prior.key == section.key:
                                     break
                                 session.execute(fallback_snippet(prior.key, slide_data))
                                 used_fallback += 1
@@ -207,26 +223,27 @@ def build_deck(
                     source = "fallback"
 
             if source == "fallback":
-                snippet = fallback_snippet(spec.key, slide_data)
+                snippet = fallback_snippet(section.key, slide_data)
                 out = session.execute(snippet)
                 if "Traceback" in out:
-                    log.error("fallback failed section=%s out=%s", spec.key, out[:800])
-                    raise RuntimeError(f"fallback failed for {spec.key}")
+                    log.error("fallback failed section=%s out=%s", section.key, out[:800])
+                    raise RuntimeError(f"fallback failed for {section.key}")
                 used_fallback += 1
 
             after = _slide_count(session)
-            expected = expected_slides_for(spec.key, slide_data)
+            expected = expected_slides_for(section.key, slide_data)
             gained = after - before
             log.info(
-                "section=%s source=%s slides %+d (expected~%s) total=%s",
-                spec.key,
+                "section=%s source=%s forms=%s slides %+d (expected~%s) total=%s",
+                section.key,
                 source,
+                forms,
                 gained,
                 expected,
                 after,
             )
             if gained < 1:
-                session.execute(fallback_snippet(spec.key, slide_data))
+                session.execute(fallback_snippet(section.key, slide_data))
                 used_fallback += 1
 
         final_count = _slide_count(session)
@@ -238,12 +255,14 @@ def build_deck(
             )
             used_model = 0
             used_fallback = 0
-            for spec in SECTION_PLAN:
-                session.execute(fallback_snippet(spec.key, slide_data))
+            for section in plan:
+                session.execute(fallback_snippet(section.key, slide_data))
                 used_fallback += 1
             final_count = _slide_count(session)
 
-        session.execute("prune_empty_placeholders()\nprint(check_deck())\nsave_deck('qbr.pptx')\n")
+        check_out = session.execute(
+            "prune_empty_placeholders()\nprint(check_deck())\nsave_deck('qbr.pptx')\n"
+        )
         pptx_bytes = session.get_binary("qbr.pptx")
         out_pptx.parent.mkdir(parents=True, exist_ok=True)
         out_pptx.write_bytes(pptx_bytes)
@@ -276,6 +295,14 @@ def build_deck(
             "path": str(out_pptx),
             "used_model_sections": used_model,
             "used_fallback_sections": used_fallback,
+            "plan": [
+                {
+                    "key": s.key,
+                    "slides": [{"title": p.title, "form": p.form} for p in s.slides],
+                }
+                for s in plan
+            ],
+            "check_deck_tail": check_out[-1200:],
         }
     finally:
         session.stop()

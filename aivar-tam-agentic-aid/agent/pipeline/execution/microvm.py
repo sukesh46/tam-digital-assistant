@@ -1,0 +1,141 @@
+"""EXECUTION_MODE=microvm — Step Functions Map + per-account Runtime sessions."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from datetime import date
+from typing import Any
+
+import boto3
+
+from agent.pipeline.execution.types import Task, TaskResult
+from config.settings import load_settings
+
+log = logging.getLogger(__name__)
+
+
+def run_tasks(
+    tasks: list[Task],
+    *,
+    job_id: str,
+    tam_id: str,
+    start: date,
+    end: date,
+    period: dict[str, str],
+) -> dict[str, TaskResult]:
+    settings = load_settings()
+    arn = settings.COLLECT_STATE_MACHINE_ARN
+    if not arn:
+        raise RuntimeError(
+            "COLLECT_STATE_MACHINE_ARN is required when EXECUTION_MODE=microvm"
+        )
+
+    client = boto3.client("stepfunctions", region_name=settings.AWS_REGION)
+    items = [
+        {
+            "kind": t.kind,
+            "account_id": t.account_id,
+            "member_ids": list(t.member_ids),
+            "job_id": job_id,
+            "tam_id": tam_id,
+            "period": period,
+            "period_start": start.isoformat(),
+            "period_end": end.isoformat(),
+        }
+        for t in tasks
+    ]
+    execution_input = {
+        "job_id": job_id,
+        "tasks": items,
+        "max_concurrency": settings.MICROVM_CAP,
+    }
+    log.info(
+        "action=start_collect_sfn job_id=%s tasks=%s arn_tail=%s",
+        job_id,
+        len(items),
+        arn[-40:],
+    )
+    started = client.start_execution(
+        stateMachineArn=arn,
+        name=f"collect-{job_id}"[:80],
+        input=json.dumps(execution_input),
+    )
+    exec_arn = started["executionArn"]
+    deadline = time.time() + max(settings.COLLECT_DEADLINE_SECONDS * 2, 1200)
+    while time.time() < deadline:
+        desc = client.describe_execution(executionArn=exec_arn)
+        status = desc["status"]
+        if status == "SUCCEEDED":
+            output = json.loads(desc.get("output") or "{}")
+            return _results_from_output(output, tasks)
+        if status in {"FAILED", "TIMED_OUT", "ABORTED"}:
+            raise RuntimeError(f"collect state machine {status}: {desc.get('error')}")
+        time.sleep(5)
+    raise RuntimeError("collect state machine timed out waiting")
+
+
+def _results_from_output(output: dict[str, Any], tasks: list[Task]) -> dict[str, TaskResult]:
+    """Map state returns a list of per-task outputs from SendTaskSuccess."""
+    out: dict[str, TaskResult] = {}
+    rows = output.get("results") or output.get("Tasks") or output
+    if isinstance(rows, dict) and "results" in rows:
+        rows = rows["results"]
+    if not isinstance(rows, list):
+        rows = []
+    by_account: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        # Catch path may wrap {error:..., cause:...} or our success payload
+        if "account_id" in row:
+            by_account[str(row["account_id"]) + ":" + str(row.get("kind") or "")] = row
+            continue
+        # waitForTaskToken success body often nested
+        payload = row.get("Payload") or row.get("output") or row
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+        if isinstance(payload, dict) and "account_id" in payload:
+            key = f"{payload.get('kind')}:{payload['account_id']}"
+            by_account[key] = payload
+
+    for t in tasks:
+        key = f"{t.kind}:{t.account_id}"
+        row = by_account.get(key) or by_account.get(t.account_id + ":" + t.kind) or {}
+        if row.get("status") == "error" or row.get("error"):
+            out[key] = TaskResult(
+                task_id=key,
+                kind=t.kind,
+                account_id=t.account_id,
+                status="error",
+                error=str(row.get("error") or row.get("cause") or "task failed")[:200],
+                summary=row.get("summary") or {},
+                s3_prefix=str(row.get("s3_prefix") or ""),
+                duration_ms=int(row.get("duration_ms") or 0),
+            )
+        else:
+            out[key] = TaskResult(
+                task_id=key,
+                kind=t.kind,
+                account_id=t.account_id,
+                status="ok",
+                summary=row.get("summary") or {},
+                s3_prefix=str(row.get("s3_prefix") or ""),
+                duration_ms=int(row.get("duration_ms") or 0),
+            )
+    # Any task missing from output → error
+    for t in tasks:
+        key = f"{t.kind}:{t.account_id}"
+        if key not in out:
+            out[key] = TaskResult(
+                task_id=key,
+                kind=t.kind,
+                account_id=t.account_id,
+                status="error",
+                error="missing from state machine output",
+            )
+    return out

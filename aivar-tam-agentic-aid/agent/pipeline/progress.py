@@ -25,12 +25,12 @@ class StepDef:
 
 # Weights: assume 5, collect 40 (split across 4 collect steps), normalise 10, build 35, publish 10
 STEP_DEFS: tuple[StepDef, ...] = (
-    StepDef("assume_roles", "Verifying access to your accounts", 5),
+    StepDef("assume_roles", "Checking access and account setup", 5),
     StepDef("collect_cost", "Collecting cost and commitments", 10),
     StepDef("collect_opt_ta", "Collecting optimization and Trusted Advisor", 10),
     StepDef("collect_support", "Collecting support cases", 10),
     StepDef("collect_inv_sec", "Collecting inventory and security posture", 10),
-    StepDef("normalise", "Normalising data", 10),
+    StepDef("normalise", "Normalising data and computing facts", 10),
     StepDef("build", "Writing the deck", 35),
     StepDef("publish", "Publishing your file", 10),
 )

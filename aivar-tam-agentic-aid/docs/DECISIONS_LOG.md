@@ -1,0 +1,103 @@
+# Decisions log (working notes for the v2 Cursor instructions)
+
+## Settled by the owner
+- Name: "Aivar x TAM - Agentic Aid". Use "customers", never "clients".
+- Region ap-south-1 only. Root creds only on laptop via CLI profile for deploy/teardown; never in repo/env/image.
+- Deployed app assumes a pre-created read-only role (fixed name, least-privilege, e.g. AivarTAM-ReadOnly-Review); same-account test now, ExternalId/member-account code commented for later.
+- Everything via CloudFormation (base + app stacks); teardown script with confirmations.
+- Model now: amazon.nova-micro-v1:0 (MODEL_ID env switch); later Sonnet-5.5 / Opus-5.5. Model WRITES the code; deck built in AgentCore Code Interpreter (python-pptx).
+- Reference deck: STD_SBR_Ingram_Template.pptx (assets/template.pptx), whole structure (25 slides). Branding (customer logo/footer baked into layouts) flagged.
+- Login-free now, Cognito seam later; polling every 2s; 3 pages (New Review, Live Run, Results); Inter font, light airy UI per mock (measured blue ramp #ECF0FB #BCC9EE #7591DF #2850C7).
+- Missing/unavailable data => "Insufficient data" slides + coverage slide; deck ALWAYS generated.
+- Billing acceptable.
+- TAM-only; TAMs pick accounts from THEIR portfolio (no free typing); server validates.
+- Input form: ONE optional management-account field + up to 20 member fields (MAX_ACCOUNTS=20 config).
+  - management present => payer worker fetches payer-scoped data (CE, SP/RI, COH) for all members; per-account workers do per-account calls.
+  - management empty => per-member-only mode (CE per account; ~6-10 paid CE requests/account).
+  - Open question (asked, unanswered): management filled but members empty => auto-discover via Organizations (cap) or require explicit members?
+- Tables split across slides when >12 rows (helper `slide_table_paged`, titles "(1 of N)").
+- Data profile + precomputed facts are given to the LLM (owner agreed to profile).
+
+## Design conclusions from discussion
+- Task = one source x account (x region for inventory). Global pool 6 workers; per-account cap 4 concurrent region tasks (independent limits; per-account semaphore; round-robin queueing for fairness).
+- Credentials cached per account for the run (AssumeRole once, refresh if <5 min left). "Session" = boto3 Session, not a worker.
+- Throttling: botocore adaptive retries (8 attempts) then status error; ADD final retry pass for throttled tasks.
+- Timeouts: per-worker/per-account deadlines (default 10 min, config), unfinished tasks labelled `error: timed out`; stop waiting at cap (threads cannot be killed).
+- Execution: collectors are pure functions: collect_payer(management_id, member_ids) and collect_account(account_id) -> write JSON to S3 (per-account prefix). EXECUTION_MODE=threads (v1/test) | microvm (later). microVM-per-account requires an orchestrator: Step Functions Standard + Map (MaxConcurrency) + dispatcher Lambda + waitForTaskToken; worker calls SendTaskSuccess/Failure; Catch converts failure to status. (Built-in SFN AgentCore integration is for harness only: not usable for container runtime.) Cap on microVM concurrency is self-imposed (platform: 2,500 active sessions/acct non-US; 400 new sessions/min/endpoint container).
+- With microVM cap 4 and 10 min/account: 20 accounts = 5 waves = ~50 min; for 10 min total you need ~20 parallel.
+- Latency: no published numbers; measure each task and log durations; set caps from data. Support API quota 5 ops/s/region; TA API 100/s (DescribeCases not named).
+- Costs (assumptions, unit prices verified): Runtime ~$0.015, CI ~$0.005, Nova Micro <$0.01 per run; Cost Explorer $0.01/request => hybrid ~$0.10, per-member ~$1.20-2.00; total ~$0.15 hybrid vs ~$1.3-2.2 per-member. microVM-per-account adds ~$0.15-0.20.
+- Reference QBR covered 54 accounts => 20 cap applies to per-account (member-role) collection only; payer data can cover any count.
+
+## Data flow decisions (this turn)
+- Raw per source/account kept in S3 under jobs/<id>/raw/<account>/<source>.json (audit; short retention; sensitive).
+- Normalise: raw -> canonical tables (one per source, account_id column; Decimal money, UTC months) -> slide-ready (pivot, top-N+Other, formatted strings, series arrays) -> pydantic validate -> status envelope.
+- Facts engine: deterministic python functions on canonical tables emit Fact{id,text,value,unit,direction,source}; thresholds; LLM references fact ids; strict mode: numbers in insights come ONLY from fact text; optional qualitative sentence w/o digits; validator checks every number in LLM output against allowlist, else replace with fact text.
+- Data profile per section: row_count, pages_needed, truncated_count, series_count, categories_count, max_label_len, has_data.
+- Model input per call: system prompt + skill (inline for Nova; AgentSkills plugin for Sonnet/Opus) + section JSON + facts + profile + slide plan + customer/period. Never raw responses, creds, ARNs, other customers' data. Model cannot see rendered slides (no LibreOffice in interpreter).
+
+## To implement in v2 docs/files
+1. build_helpers.py: slide_table_paged; facts-aware insights (fact ids); keep content area constants.
+2. Skill refs: deck-structure (paged tables), data-contract (+facts, +profile), new references/facts-and-insights.md.
+3. CURSOR_INSTRUCTIONS v2: sections for form/modes, collectors split + EXECUTION_MODE, orchestrator (optional, phase 2), retry pass, timeout labelling, facts engine, profile, portfolio schema (management_id + members), customer onboarding (fixed role name, template params agent account ID + ExternalId, StackSets).
+4. Open verify list retained (Nova profile id, CI binary IO, error codes, CFN props, TA org view, member CE access).
+
+## Auth, portfolio and tenancy decisions
+- Cognito `sub` = tam_id. Created by Cognito at first sign-up, not by our code at runtime. WHY: no ID scheme to maintain; the API Gateway JWT authorizer passes the verified claim to the Lambda, so the client can never choose its own tam_id. (Claim passing for HTTP API to be verified.)
+- Portfolio is admin-provisioned, NOT entered by the TAM. WHY: if a TAM could type any account ID, the server-side ExternalId lookup would let them assume a role in a customer they do not serve (confused-deputy). Self-sign-up disabled for the same reason.
+- Two tables. `portfolios` (PK tam_id, SK customer_id; management_id, member_account_ids) and `customers` (customer_id; ExternalId reference to SSM/Secrets Manager, never in the item). WHY: ExternalId is one per customer and must stay server-side.
+- Test mode: fixed tam_id plus a seed script. WHY: login-free now, Cognito seam kept so nothing is rewritten later.
+- Agent identity is the fixed role `aivar-tam-aid-runtime-role`. Customers' read-only role has a fixed name (`AivarTAM-ReadOnly-Review`, configurable via READONLY_ROLE_NAME). WHY: one predictable name lets the app work across customers with no per-customer config; customers' trust policies must point at THIS deployment's runtime role (account ID differs between personal and org deployments).
+
+## Skills and helpers review (this turn)
+Finding: the attached skill and helpers reproduce the reference deck but do not generalise to realistic data.
+- Stress-test defects found: titles wrap at ~30 chars (not 45); silent row truncation; table overflow; raw chart axes; negative-label placement; repeated series colours; KPI overflow; weak check_deck().
+- Decision: apply fixes in COPIES only. Owner's attached originals are never touched. Branding left as is (owner).
+- Fix list 1: code-enforced fit (shrink/wrap/truncate with ellipsis, never silently drop rows), paged tables (`slide_table_paged`, "(1 of N)"), chart formatting (number formats, axis units, limited palette, legend rules), KPI tile fit, stronger check_deck() (overflow, title length, font floor, empty placeholders, visual ratio). WHY: models cannot see rendered slides, so quality must be enforced by code, not by prompt.
+- Also add: source footers, speaker notes, currency and account names in the data contract, QBR writing guidance with examples, `slide_count()` documented in the rules file.
+- Model review loop (render + vision) EXCLUDED for now. WHY: owner asked; adds cost and latency (render step plus image tokens for ~25 slides). Replaced by deterministic checks in helpers. A render-to-image step for human eyes only can be added later at no token cost.
+
+## Visuals decisions (this turn)
+- Native python-pptx first (editable, theme-matched): charts (bar, line, pie, doughnut, area, scatter, radar, bubble) and shapes (heatmap via table fills, gauge via doughnut, progress bars, rating chips, timeline, simple diagrams).
+- Matplotlib PNG: owner said do not fret. Treat as optional fallback, not a dependency (presence in Code Interpreter unverified). WHY: PNG is not editable, fixed resolution, off-theme.
+- Known limits: no SVG insertion, no native waterfall/treemap/sunburst, combo charts need XML hacks, AWS architecture icons need licensed assets.
+- Owner: not every row of data needs a visual. Visuals must be chosen with judgment.
+- Decision: `choose_form(profile)` in code returns chart|table|kpi|text from the data profile (row_count, series_count, categories_count, has_data). Model may request a form but cannot override. WHY: left free, the model charts everything.
+- Rules: <3 points => KPI + sentence; doughnut/pie <=5 slices (rest as Other); bar top 5-8; heatmap for source x account grids; gauge only for 1-2 headline coverage figures; timeline only for several dates; tables for lookup and action lists; rating chips carry a text label (never colour alone).
+- Every visual has one takeaway; slide title states the finding. Max 1-2 visuals per slide; target ~40-50% visual slides, reported by check_deck(). Long raw tables (inventory, full recommendations, recent cases) go to an appendix. Thin or insufficient data => text or insufficient slide, never a chart from one point.
+- Skill gets a "when NOT to chart" section (reasoning for the model, since code cannot judge usefulness).
+
+## Pending (resolved 2026-11-27 12:07)
+- Fix list 1 + choose_form + native recipes: APPROVED implicitly by the instruction to write v2 from this log. They are specified in v2 and applied to the copies under out/aivar-tam-agentic-aid/.
+- Management filled / members empty: CLOSED. Run is rejected (see Input modes).
+- v2 CURSOR_INSTRUCTIONS: STARTED on owner's instruction.
+
+## UI decisions (owner, 2026-11-27)
+- Retain the current aesthetics (light airy Fatalis look, Inter, measured tokens). No restyle.
+- The management account field must be visibly OPTIONAL: label "Management account (optional)", helper text explaining what it buys, and an empty-state that does not look like an error. WHY: with two modes, a blank field is a legitimate choice (Mode 2), and an unmarked field reads as required.
+
+## Input modes and validation (owner decision, 2026-11-27)
+- microVM concurrency cap = 20 (config MICROVM_CAP=20). WHY: owner choice; = MAX_ACCOUNTS so all accounts run in one wave (~10 min total instead of ~50 min at cap 4). CONSEQUENCE: orchestrator (Step Functions Standard + Map + dispatcher Lambda + waitForTaskToken) is no longer optional phase 2 for microvm mode; threads mode stays as the v1/test fallback.
+- Exactly two modes (supersedes the earlier "management + empty members" open question, which is closed):
+  1. Management + member IDs: management role used for payer-scoped data (CE, SP/RI, COH), filtered per member; per-account calls per member (one microVM each) plus one payer microVM.
+  2. Member IDs only: assume the read-only role in each member account; per-member CE.
+- Management ID alone => run is REJECTED (HTTP 400, message: add at least one member or clear the field). WHY: nothing to review; auto-discovery removed to avoid unrequested scope.
+- Management-field validation, layered (cheap to expensive):
+  a. Format 12 digits, no duplicates.
+  b. Portfolio: management field only offers/accepts accounts whose portfolio record has management_id; a member ID cannot be chosen by design.
+  c. Live check (defence in depth): after AssumeRole, sts:GetCallerIdentity confirms the account; organizations:DescribeOrganization (callable from ANY account in an org; returns MasterAccountId) compared with the entered ID. Equal => ok. Different => reject with "X is a member account; its management account is Y" and offer a one-click fix only if Y is in the portfolio (never silent swap). AWSOrganizationsNotInUseException => standalone account: reject mode 1, suggest mode 2.
+  d. Members belong to that org: organizations:ListAccounts (management account only) must contain every member and be ACTIVE; list offenders.
+- Read-only role must therefore allow organizations:DescribeOrganization and ListAccounts (management account role). Show IDs and portfolio customer names only; never MasterAccountEmail (PII).
+- TEST IMPLICATION: owner's personal account is standalone, so mode 1 cannot be live-tested there; only mode 2 can. Mode 1 gets unit tests with mocked Organizations responses.
+
+## Mode 1 microVM layout (owner decision, 2026-11-27)
+- Mode 1 = 1 payer microVM (CE, SP/RI, COH; filtered by account ID) + 1 microVM per member (inventory, IAM, Support, per-account TA). Up to 21 sessions; MICROVM_CAP=20 applies to per-member microVMs; payer microVM runs alongside.
+- WHY: management role cannot read inside member accounts; the only workaround (OrganizationAccountAccessRole) is admin-level and breaks the read-only principle. Single-microVM options rejected: payer-only gives a thin deck; threads-in-one-microVM is slower.
+- Mode 1 therefore still needs the read-only role in every member account (same as Mode 2); the management role adds payer-scoped data and saves ~6-10 paid CE requests per member.
+
+## v2 written and stress-tested (2026-11-27)
+- docs/CURSOR_INSTRUCTIONS_V2.md written (23 sections, ~11k words). v1 retained for history, marked superseded.
+- Helpers upgraded in the copy: fit enforcement (shrink -> wrap -> ellipsis), slide_table_paged, choose_form, heatmap/gauge/progress/rating chip/timeline/doughnut, source footers, speaker notes, slide_count, stronger check_deck (issues vs warnings, visual ratio).
+- New reference files: visual-selection.md, facts-and-insights.md. Updated: SKILL.md, python-pptx-rules.md, deck-structure.md (appendix), design-tokens.md.
+- Stress test v2 (47-row table, 9 series, 106-char title, hostile labels): issues = [] ; 47 of 47 rows kept across 6 pages; visual ratio 0.65.
+- Defects found and fixed during the stress test: timeline end labels ran off-slide; heatmap row labels measured against the wrong column width; heatmap legend landed on the last row (moved above the grid); gauge printed its series name as a title; table capacity computed from the requested row height (0.34in) instead of the rendered one (~0.42in), so the last row sat on the footer; CONTENT_RIGHT 12.6 -> 12.4 to clear the decorative bar; truncation log collapsed to one counter.

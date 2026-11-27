@@ -94,9 +94,14 @@ mkdir -p "$ROOT/out"
 STAGE="$(mktemp -d)"
 cp -R "$ROOT/backend" "$STAGE/backend"
 cp -R "$ROOT/config" "$STAGE/config"
+API_KEY="lambda/api-${TAG}.zip"
+DISPATCHER_KEY="lambda/dispatcher-${TAG}.zip"
 ( cd "$STAGE" && zip -qr "$ROOT/out/api.zip" backend config )
+# Dispatcher shares backend.dispatcher + minimal config import surface.
+cp "$ROOT/out/api.zip" "$ROOT/out/dispatcher.zip"
 rm -rf "$STAGE"
-aws s3 cp "$ROOT/out/api.zip" "s3://${ARTIFACTS}/lambda/api.zip" --profile "$PROFILE" --region "$REGION"
+aws s3 cp "$ROOT/out/api.zip" "s3://${ARTIFACTS}/${API_KEY}" --profile "$PROFILE" --region "$REGION"
+aws s3 cp "$ROOT/out/dispatcher.zip" "s3://${ARTIFACTS}/${DISPATCHER_KEY}" --profile "$PROFILE" --region "$REGION"
 
 prompt "4. Deploy infra/10-app.yaml"
 aws cloudformation deploy --profile "$PROFILE" --region "$REGION" \
@@ -106,9 +111,11 @@ aws cloudformation deploy --profile "$PROFILE" --region "$REGION" \
   --parameter-overrides \
     "PrefixName=${PREFIX}" "OwnerTag=Sukesh" \
     "AgentImageUri=${IMAGE}" "ArtifactsBucket=${ARTIFACTS}" \
-    "ApiLambdaKey=lambda/api.zip" \
+    "ApiLambdaKey=${API_KEY}" \
+    "DispatcherLambdaKey=${DISPATCHER_KEY}" \
     "ModelId=${MODEL_ID}" "ModelRegion=${MODEL_REGION}" \
-    "CodeProtocol=${CODE_PROTOCOL}" "DeckPreferFallback=${DECK_PREFER_FALLBACK}"
+    "CodeProtocol=${CODE_PROTOCOL}" "DeckPreferFallback=${DECK_PREFER_FALLBACK}" \
+    "ExecutionMode=${EXECUTION_MODE:-threads}"
 
 echo "==> patch readonly trust (operator + runtime-role)"
 OP_ARN="$(aws iam get-user --profile "$PROFILE" --user-name "${PREFIX}-operator" --query User.Arn --output text 2>/dev/null || true)"

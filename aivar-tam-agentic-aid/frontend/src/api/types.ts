@@ -11,13 +11,25 @@ export type SourceStatus = 'ok' | 'insufficient' | 'denied' | 'error' | 'partial
 
 export interface HealthResponse {
   ok: boolean
+  status?: string
   model_id: string
   region: string
+  execution_mode?: string
+  max_accounts?: number
+}
+
+export interface CustomerRef {
+  customer_id: string
+  customer_name: string
+  management_id: string | null
+  member_account_ids: string[]
 }
 
 export interface PortfolioResponse {
   tam_id: string
-  account_ids: string[]
+  customers: CustomerRef[]
+  /** Legacy flat list kept during transition. */
+  account_ids?: string[]
 }
 
 export interface JobStep {
@@ -67,9 +79,28 @@ export interface Job {
 }
 
 export interface CreateJobBody {
-  account_ids: string[]
+  customer_id: string
+  management_id: string | null
+  member_account_ids: string[]
   period: { start: string; end: string }
   customer_name: string
+}
+
+export class ApiError extends Error {
+  status: number
+  code?: string
+  offending_ids: string[]
+
+  constructor(
+    message: string,
+    opts: { status: number; code?: string; offending_ids?: string[] },
+  ) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = opts.status
+    this.code = opts.code
+    this.offending_ids = opts.offending_ids || []
+  }
 }
 
 export const SOURCE_LABELS: Record<string, string> = {
@@ -82,6 +113,9 @@ export const SOURCE_LABELS: Record<string, string> = {
   security: 'Security posture',
 }
 
+/** Payer-scoped in Mode 1; greyed in the form when management is empty. */
+export const PAYER_SOURCES = new Set(['cost', 'commitments', 'optimization'])
+
 export const SOURCE_ORDER = [
   'cost',
   'commitments',
@@ -93,12 +127,12 @@ export const SOURCE_ORDER = [
 ] as const
 
 export const DEFAULT_STEPS: JobStep[] = [
-  { key: 'assume_roles', label: 'Verifying access to your accounts', state: 'pending' },
+  { key: 'assume_roles', label: 'Checking access and account setup', state: 'pending' },
   { key: 'collect_cost', label: 'Collecting cost and commitments', state: 'pending' },
   { key: 'collect_opt_ta', label: 'Collecting optimization and Trusted Advisor', state: 'pending' },
   { key: 'collect_support', label: 'Collecting support cases', state: 'pending' },
   { key: 'collect_inv_sec', label: 'Collecting inventory and security posture', state: 'pending' },
-  { key: 'normalise', label: 'Normalising data', state: 'pending' },
+  { key: 'normalise', label: 'Normalising data and computing facts', state: 'pending' },
   { key: 'build', label: 'Writing the deck', state: 'pending' },
   { key: 'publish', label: 'Publishing your file', state: 'pending' },
 ]

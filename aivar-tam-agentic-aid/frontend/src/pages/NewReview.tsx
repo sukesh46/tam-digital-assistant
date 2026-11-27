@@ -1,9 +1,15 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Filter, Search } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { createJob, getHealth, getPortfolio } from '../api/client'
-import { SOURCE_LABELS, SOURCE_ORDER } from '../api/types'
+import {
+  ApiError,
+  PAYER_SOURCES,
+  SOURCE_LABELS,
+  SOURCE_ORDER,
+  type CustomerRef,
+} from '../api/types'
 import { StatusChip } from '../components/StatusChip'
 import { shortModelName } from '../lib/format'
 import { rememberJob } from '../lib/localJobs'
@@ -15,15 +21,34 @@ import {
 } from '../lib/period'
 import { useDraft } from '../store/draft'
 
-const ACCOUNT_RE = /^\d{12}$/
+function normalizeCustomers(data: {
+  customers?: CustomerRef[]
+  account_ids?: string[]
+  tam_id?: string
+}): CustomerRef[] {
+  if (data.customers && data.customers.length > 0) return data.customers
+  // Legacy flat portfolio → one synthetic customer
+  const accounts = data.account_ids || []
+  if (!accounts.length) return []
+  return [
+    {
+      customer_id: 'cust-default',
+      customer_name: 'Customer',
+      management_id: null,
+      member_account_ids: accounts,
+    },
+  ]
+}
 
 export function NewReviewPage() {
   const navigate = useNavigate()
   const draft = useDraft()
   const [search, setSearch] = useState('')
-  const [addId, setAddId] = useState('')
-  const [addError, setAddError] = useState('')
   const [formError, setFormError] = useState('')
+  const [mgmtBanner, setMgmtBanner] = useState<{
+    member: string
+    suggested?: string
+  } | null>(null)
 
   const portfolio = useQuery({
     queryKey: ['portfolio'],
@@ -34,24 +59,60 @@ export function NewReviewPage() {
     queryFn: ({ signal }) => getHealth(signal),
   })
 
-  const accounts = portfolio.data?.account_ids || []
+  const customers = useMemo(
+    () => normalizeCustomers(portfolio.data || {}),
+    [portfolio.data],
+  )
+
+  const selectedCustomer = customers.find((c) => c.customer_id === draft.customerId)
+
+  // Auto-select the first customer when portfolio loads / selection is stale.
+  useEffect(() => {
+    if (!customers.length) return
+    const current = useDraft.getState().customerId
+    if (current && customers.some((c) => c.customer_id === current)) return
+    const first = customers[0]
+    useDraft.getState().selectCustomer(first.customer_id, first.customer_name)
+  }, [customers])
+
+  const memberOptions = selectedCustomer?.member_account_ids || []
   const filtered = useMemo(() => {
     const q = search.trim()
-    if (!q) return accounts
-    return accounts.filter((a) => a.includes(q))
-  }, [accounts, search])
+    if (!q) return memberOptions
+    return memberOptions.filter((a) => a.includes(q))
+  }, [memberOptions, search])
+
+  const mode1 = Boolean(draft.managementId)
+  const modeBadge = mode1
+    ? 'Mode 1 · management + members'
+    : 'Mode 2 · members only'
+
+  const incompleteMsg = useMemo(() => {
+    if (!draft.customerId) return 'Choose a customer.'
+    if (mode1 && draft.accountIds.length === 0) {
+      return 'Add at least one member account, or clear the management account.'
+    }
+    if (!mode1 && draft.accountIds.length === 0) {
+      return 'Select at least one account.'
+    }
+    return ''
+  }, [draft.customerId, draft.accountIds.length, mode1])
 
   const valid =
+    Boolean(draft.customerId) &&
     draft.accountIds.length > 0 &&
     draft.accountIds.length <= 20 &&
     draft.customerName.trim().length > 0 &&
     draft.customerName.trim().length <= 80 &&
-    draft.periodStart < draft.periodEnd
+    draft.periodStart < draft.periodEnd &&
+    !incompleteMsg
 
   const mutation = useMutation({
     mutationFn: () =>
       createJob({
-        account_ids: draft.accountIds,
+        customer_id: draft.customerId,
+        management_id: draft.managementId || null,
+        member_account_ids: draft.accountIds,
         period: { start: draft.periodStart, end: draft.periodEnd },
         customer_name: draft.customerName.trim(),
       }),
@@ -64,23 +125,22 @@ export function NewReviewPage() {
       })
       navigate(`/run/${data.job_id}`)
     },
-    onError: (err: Error) => setFormError(err.message),
+    onError: (err: Error) => {
+      if (err instanceof ApiError && err.code === 'management_is_member') {
+        const member = err.offending_ids[0] || draft.managementId
+        const suggested = err.offending_ids[1]
+        setMgmtBanner({ member, suggested })
+        setFormError('')
+        return
+      }
+      setMgmtBanner(null)
+      setFormError(err.message)
+    },
   })
 
-  function tryAddAccount() {
-    setAddError('')
-    const id = addId.trim()
-    if (!ACCOUNT_RE.test(id)) {
-      setAddError('Account IDs must be exactly 12 digits.')
-      return
-    }
-    if (!accounts.includes(id)) {
-      setAddError('That account is not in your portfolio.')
-      return
-    }
-    if (!draft.accountIds.includes(id)) draft.toggleAccount(id)
-    setAddId('')
-  }
+  const mgmtInPortfolio =
+    selectedCustomer?.management_id &&
+    mgmtBanner?.suggested === selectedCustomer.management_id
 
   return (
     <div className="space-y-8">
@@ -88,6 +148,88 @@ export function NewReviewPage() {
         <h2 className="text-[22px] font-semibold text-ink">New quarterly review</h2>
         <p className="mt-1 text-sm text-muted">
           Choose the customers&apos; accounts to include.
+        </p>
+      </div>
+
+      {mgmtBanner ? (
+        <div
+          className="rounded-[14px] border border-[#F5D9A8] bg-[#FFF6E5] px-4 py-3 text-sm text-ink"
+          role="status"
+        >
+          <p>
+            Account {mgmtBanner.member} is a member account.
+            {mgmtBanner.suggested
+              ? ` Its management account is ${mgmtBanner.suggested}.`
+              : ''}
+          </p>
+          {mgmtInPortfolio && mgmtBanner.suggested ? (
+            <button
+              type="button"
+              className="mt-2 rounded-[8px] bg-white px-3 py-1.5 text-xs font-semibold text-blue-4 shadow-sm"
+              onClick={() => {
+                draft.setManagementId(mgmtBanner.suggested!)
+                setMgmtBanner(null)
+              }}
+            >
+              Use {mgmtBanner.suggested} instead
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <label className="block max-w-md">
+        <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
+          Customer
+        </span>
+        <select
+          value={draft.customerId}
+          onChange={(e) => {
+            const c = customers.find((x) => x.customer_id === e.target.value)
+            if (c) draft.selectCustomer(c.customer_id, c.customer_name)
+            setMgmtBanner(null)
+            setFormError('')
+          }}
+          className="mt-1 w-full rounded-[14px] border border-hairline bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-4"
+          disabled={portfolio.isLoading || customers.length === 0}
+        >
+          {customers.length === 0 ? (
+            <option value="">No customers in portfolio</option>
+          ) : (
+            customers.map((c) => (
+              <option key={c.customer_id} value={c.customer_id}>
+                {c.customer_name}
+              </option>
+            ))
+          )}
+        </select>
+      </label>
+
+      <div className="space-y-1.5 max-w-xl">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
+            Management account (optional)
+          </span>
+          <StatusChip label={modeBadge} tone={mode1 ? 'blue' : 'grey'} dot />
+        </div>
+        <select
+          value={draft.managementId}
+          onChange={(e) => {
+            draft.setManagementId(e.target.value)
+            setMgmtBanner(null)
+          }}
+          className="w-full rounded-[14px] border border-hairline bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-blue-4"
+          aria-describedby="mgmt-help"
+        >
+          <option value="">Not using a management account</option>
+          {selectedCustomer?.management_id ? (
+            <option value={selectedCustomer.management_id}>
+              {selectedCustomer.management_id}
+            </option>
+          ) : null}
+        </select>
+        <p id="mgmt-help" className="text-xs text-muted">
+          Leave this empty to review member accounts on their own. Adding it lets us
+          pull cost data for every member in one go, which is faster and cheaper.
         </p>
       </div>
 
@@ -103,6 +245,7 @@ export function NewReviewPage() {
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search accounts"
               className="w-full rounded-[14px] border border-hairline bg-tile-bg py-2 pl-9 pr-3 text-sm outline-none focus:border-blue-4"
+              disabled={!draft.customerId}
             />
           </div>
           <button
@@ -116,7 +259,9 @@ export function NewReviewPage() {
           </span>
         </div>
 
-        {portfolio.isLoading ? (
+        {!draft.customerId ? (
+          <p className="p-4 text-sm text-muted">Select a customer to see member accounts.</p>
+        ) : portfolio.isLoading ? (
           <div className="space-y-2 p-4">
             {Array.from({ length: 3 }, (_, i) => (
               <div key={i} className="shimmer h-12 rounded-[14px]" />
@@ -127,7 +272,7 @@ export function NewReviewPage() {
             Could not load portfolio. {(portfolio.error as Error).message}
           </p>
         ) : filtered.length === 0 ? (
-          <p className="p-4 text-sm text-muted">No accounts in your portfolio yet.</p>
+          <p className="p-4 text-sm text-muted">No member accounts for this customer.</p>
         ) : (
           <ul>
             {filtered.map((id) => {
@@ -179,10 +324,7 @@ export function NewReviewPage() {
                 type="month"
                 value={monthInputValue(draft.periodStart)}
                 onChange={(e) =>
-                  draft.setPeriod(
-                    monthInputToStart(e.target.value),
-                    draft.periodEnd,
-                  )
+                  draft.setPeriod(monthInputToStart(e.target.value), draft.periodEnd)
                 }
                 className="mt-1 w-full rounded-[14px] border border-hairline px-3 py-2.5 text-sm outline-none focus:border-blue-4"
               />
@@ -209,7 +351,7 @@ export function NewReviewPage() {
             <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
               Model
             </span>
-            <div className="mt-1">
+            <div className="mt-1 flex flex-wrap gap-2">
               <StatusChip
                 label={
                   health.isLoading
@@ -218,32 +360,20 @@ export function NewReviewPage() {
                 }
                 tone="blue"
               />
+              {health.data?.execution_mode ? (
+                <StatusChip
+                  label={`Exec · ${health.data.execution_mode}`}
+                  tone="grey"
+                />
+              ) : null}
             </div>
           </div>
 
-          <div>
-            <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
-              Add an account ID
-            </span>
-            <div className="mt-1 flex gap-2">
-              <input
-                value={addId}
-                onChange={(e) => setAddId(e.target.value)}
-                placeholder="123456789012"
-                className="flex-1 rounded-[14px] border border-hairline px-3 py-2.5 font-mono text-sm outline-none focus:border-blue-4"
-              />
-              <button
-                type="button"
-                onClick={tryAddAccount}
-                className="rounded-[14px] border border-hairline px-4 text-sm font-medium text-ink hover:bg-tile-bg"
-              >
-                Add
-              </button>
-            </div>
-            {addError ? (
-              <p className="mt-1 text-xs text-chip-red-text">{addError}</p>
-            ) : null}
-          </div>
+          {incompleteMsg ? (
+            <p className="text-sm text-chip-amber" role="status">
+              {incompleteMsg}
+            </p>
+          ) : null}
 
           {formError ? (
             <p className="text-sm text-chip-red-text" role="alert">
@@ -256,6 +386,7 @@ export function NewReviewPage() {
             disabled={!valid || mutation.isPending}
             onClick={() => {
               setFormError('')
+              setMgmtBanner(null)
               mutation.mutate()
             }}
             className="rounded-[14px] bg-blue-4 px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
@@ -268,11 +399,30 @@ export function NewReviewPage() {
           <h3 className="text-sm font-semibold text-ink">What will be collected</h3>
           <p className="mt-1 text-xs text-muted">
             Seven sources across the customers&apos; accounts for the selected period.
+            {mode1
+              ? ' Mode 1 pulls payer-scoped cost in one pass.'
+              : ' Without a management account, payer-scoped sources run per member.'}
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
-            {SOURCE_ORDER.map((key) => (
-              <StatusChip key={key} label={SOURCE_LABELS[key]} tone="muted" />
-            ))}
+            {SOURCE_ORDER.map((key) => {
+              const payerDimmed = !mode1 && PAYER_SOURCES.has(key)
+              return (
+                <span
+                  key={key}
+                  className={payerDimmed ? 'opacity-40' : undefined}
+                  title={
+                    payerDimmed
+                      ? 'Payer-scoped — add a management account for a single pass'
+                      : undefined
+                  }
+                >
+                  <StatusChip
+                    label={SOURCE_LABELS[key]}
+                    tone={payerDimmed ? 'muted' : 'blue'}
+                  />
+                </span>
+              )
+            })}
           </div>
         </aside>
       </div>

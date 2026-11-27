@@ -1,4 +1,4 @@
-"""Single source of truth for runtime configuration.
+"""Single source of truth for runtime configuration (v2).
 
 Nothing else in this codebase may read os.environ / os.getenv directly.
 """
@@ -15,6 +15,16 @@ def _require_one_of(name: str, value: str, allowed: frozenset[str]) -> str:
     return value
 
 
+def _positive_int(name: str, raw: str, *, minimum: int = 1) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
+    if value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}, got {value}")
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     AWS_REGION: str
@@ -22,15 +32,25 @@ class Settings:
     MODEL_REGION: str
     SKILL_MODE: str
     CODE_PROTOCOL: str
+    EXECUTION_MODE: str
     STACK_PREFIX: str
     READONLY_ROLE_NAME: str
+    RUNTIME_ROLE_NAME: str
+    MAX_ACCOUNTS: int
+    MICROVM_CAP: int
+    THREAD_POOL_WORKERS: int
+    PER_ACCOUNT_REGION_CAP: int
+    COLLECT_DEADLINE_SECONDS: int
+    MAX_MONTHS: int
     DEFAULT_TAM_ID: str
     OWNER_TAG: str
-    EXTERNAL_ID_PARAM: str | None
+    EXTERNAL_ID_PARAM_PREFIX: str
     JOBS_TABLE: str
     OUTPUT_BUCKET: str
     PORTFOLIOS_TABLE: str
+    CUSTOMERS_TABLE: str
     AGENT_RUNTIME_ARN: str
+    COLLECT_STATE_MACHINE_ARN: str
     # Global / single-region AWS APIs (verified endpoints)
     CE_REGION: str
     COH_REGION: str
@@ -50,30 +70,63 @@ def load_settings() -> Settings:
         os.getenv("CODE_PROTOCOL", "tool"),
         frozenset({"tool", "fenced"}),
     )
-    external = os.getenv("EXTERNAL_ID_PARAM") or None
+    execution_mode = _require_one_of(
+        "EXECUTION_MODE",
+        os.getenv("EXECUTION_MODE", "threads"),
+        frozenset({"threads", "microvm"}),
+    )
     return Settings(
         AWS_REGION=os.getenv("AWS_REGION", "ap-south-1"),
-        # Verified: bare amazon.nova-micro-v1:0 rejects on-demand in ap-south-1.
+        # VERIFY (live, 2026-11): bare amazon.nova-micro-v1:0 rejects on-demand
+        # in ap-south-1. Default to the APAC inference profile; override via MODEL_ID.
         MODEL_ID=os.getenv("MODEL_ID", "apac.amazon.nova-micro-v1:0"),
         MODEL_REGION=os.getenv("MODEL_REGION", "ap-south-1"),
         SKILL_MODE=skill_mode,
         CODE_PROTOCOL=code_protocol,
+        EXECUTION_MODE=execution_mode,
         STACK_PREFIX=os.getenv("STACK_PREFIX", "aivar-tam-aid"),
-        READONLY_ROLE_NAME=os.getenv("READONLY_ROLE_NAME", "aivar-tam-aid-readonly"),
-        DEFAULT_TAM_ID=os.getenv("DEFAULT_TAM_ID", "tam-sukesh"),
+        READONLY_ROLE_NAME=os.getenv(
+            "READONLY_ROLE_NAME", "AivarTAM-ReadOnly-Review"
+        ),
+        RUNTIME_ROLE_NAME=os.getenv(
+            "RUNTIME_ROLE_NAME", "aivar-tam-aid-runtime-role"
+        ),
+        MAX_ACCOUNTS=_positive_int(
+            "MAX_ACCOUNTS", os.getenv("MAX_ACCOUNTS", "20")
+        ),
+        MICROVM_CAP=_positive_int(
+            "MICROVM_CAP", os.getenv("MICROVM_CAP", "20")
+        ),
+        THREAD_POOL_WORKERS=_positive_int(
+            "THREAD_POOL_WORKERS", os.getenv("THREAD_POOL_WORKERS", "6")
+        ),
+        PER_ACCOUNT_REGION_CAP=_positive_int(
+            "PER_ACCOUNT_REGION_CAP", os.getenv("PER_ACCOUNT_REGION_CAP", "4")
+        ),
+        COLLECT_DEADLINE_SECONDS=_positive_int(
+            "COLLECT_DEADLINE_SECONDS",
+            os.getenv("COLLECT_DEADLINE_SECONDS", "600"),
+        ),
+        MAX_MONTHS=_positive_int("MAX_MONTHS", os.getenv("MAX_MONTHS", "12")),
+        DEFAULT_TAM_ID=os.getenv("DEFAULT_TAM_ID", "tam-test-001"),
         OWNER_TAG=os.getenv("OWNER_TAG", "Sukesh"),
-        EXTERNAL_ID_PARAM=external,
+        EXTERNAL_ID_PARAM_PREFIX=os.getenv(
+            "EXTERNAL_ID_PARAM_PREFIX", "/aivar-tam-aid/external-id"
+        ),
         JOBS_TABLE=os.getenv("JOBS_TABLE", ""),
         OUTPUT_BUCKET=os.getenv("OUTPUT_BUCKET", ""),
         PORTFOLIOS_TABLE=os.getenv("PORTFOLIOS_TABLE", ""),
+        CUSTOMERS_TABLE=os.getenv("CUSTOMERS_TABLE", ""),
         AGENT_RUNTIME_ARN=os.getenv("AGENT_RUNTIME_ARN", ""),
+        COLLECT_STATE_MACHINE_ARN=os.getenv("COLLECT_STATE_MACHINE_ARN", ""),
         # Cost Explorer, Cost Optimization Hub, Support: us-east-1 only.
         # Trusted Advisor API: us-east-1 (not available in ap-south-1).
         CE_REGION=os.getenv("CE_REGION", "us-east-1"),
         COH_REGION=os.getenv("COH_REGION", "us-east-1"),
         SUPPORT_REGION=os.getenv("SUPPORT_REGION", "us-east-1"),
         TRUSTED_ADVISOR_REGION=os.getenv("TRUSTED_ADVISOR_REGION", "us-east-1"),
-        # "1" = skip Nova snippets (Phase 5: Micro often needs fallback).
+        # "1" = prefer deterministic fallback snippets (useful while Nova Micro
+        # tool-calling is unreliable). Override to "0" for the model path.
         DECK_PREFER_FALLBACK=os.getenv("DECK_PREFER_FALLBACK", "1"),
     )
 

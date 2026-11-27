@@ -11,7 +11,8 @@ import boto3
 
 from backend.api.jobs import create_job, get_job, mark_failed, with_stalled
 from backend.api.models import new_runtime_session_id, validate_job_request
-from backend.api.portfolio import get_caller
+from backend.api.portfolio import get_caller, portfolio_response
+from backend.api.validate import ValidationError, validate_job_payload
 from config.settings import load_settings
 
 log = logging.getLogger(__name__)
@@ -38,6 +39,10 @@ def _method(event: dict[str, Any]) -> str:
     ).upper()
 
 
+def _normalize_period(period: dict[str, Any]) -> tuple[str, str]:
+    return str(period.get("start") or ""), str(period.get("end") or "")
+
+
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     settings = load_settings()
     method = _method(event)
@@ -49,25 +54,67 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             200,
             {
                 "ok": True,
+                "status": "ok",
                 "model_id": settings.MODEL_ID,
                 "region": settings.AWS_REGION,
+                "execution_mode": settings.EXECUTION_MODE,
+                "max_accounts": settings.MAX_ACCOUNTS,
             },
         )
 
     caller = get_caller(event)
 
     if method == "GET" and path.rstrip("/").endswith("/portfolio"):
-        return _resp(200, {"tam_id": caller.tam_id, "account_ids": caller.account_ids})
+        body = portfolio_response(caller)
+        # Legacy flat list kept for the current SPA until Phase 9.
+        body["account_ids"] = caller.account_ids
+        return _resp(200, body)
 
     if method == "POST" and path.rstrip("/").endswith("/jobs"):
         try:
             body = json.loads(event.get("body") or "{}")
-            validated = validate_job_request(
-                account_ids=list(body.get("account_ids") or []),
-                period_start=str((body.get("period") or {}).get("start") or ""),
-                period_end=str((body.get("period") or {}).get("end") or ""),
-                customer_name=str(body.get("customer_name") or ""),
-                portfolio_ids=caller.account_ids,
+            period = body.get("period") or {}
+            start, end = _normalize_period(period)
+
+            if body.get("customer_id") or "member_account_ids" in body:
+                validated = validate_job_payload(
+                    customer_id=str(body.get("customer_id") or ""),
+                    management_id=body.get("management_id"),
+                    member_account_ids=list(body.get("member_account_ids") or []),
+                    period_start=start,
+                    period_end=end,
+                    customer_name=str(body.get("customer_name") or ""),
+                    customers=caller.customers,
+                )
+                account_ids = list(validated["member_account_ids"])
+            else:
+                # Legacy Mode-2-only body: {account_ids, period, customer_name}
+                legacy = validate_job_request(
+                    account_ids=list(body.get("account_ids") or []),
+                    period_start=start,
+                    period_end=end,
+                    customer_name=str(body.get("customer_name") or ""),
+                    portfolio_ids=caller.account_ids,
+                )
+                validated = {
+                    "customer_id": (
+                        caller.customers[0].customer_id if caller.customers else "cust-default"
+                    ),
+                    "customer_name": legacy["customer_name"],
+                    "mode": 2,
+                    "management_id": None,
+                    "member_account_ids": legacy["account_ids"],
+                    "period": legacy["period"],
+                }
+                account_ids = list(legacy["account_ids"])
+        except ValidationError as exc:
+            return _resp(
+                exc.http_status,
+                {
+                    "error": str(exc),
+                    "code": exc.code,
+                    "offending_ids": exc.offending_ids,
+                },
             )
         except PermissionError as exc:
             return _resp(403, {"error": str(exc)})
@@ -77,10 +124,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         job_id = create_job(
             tam_id=caller.tam_id,
             customer_name=validated["customer_name"],
-            account_ids=validated["account_ids"],
+            account_ids=account_ids,
             period=validated["period"],
         )
-        return _invoke_runtime(job_id, caller.tam_id, validated)
+        return _invoke_runtime(job_id, caller.tam_id, validated, account_ids)
 
     parts = [p for p in path.split("/") if p]
     if "jobs" in parts:
@@ -118,7 +165,12 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     return _resp(404, {"error": "not found"})
 
 
-def _invoke_runtime(job_id: str, tam_id: str, validated: dict[str, Any]) -> dict[str, Any]:
+def _invoke_runtime(
+    job_id: str,
+    tam_id: str,
+    validated: dict[str, Any],
+    account_ids: list[str],
+) -> dict[str, Any]:
     settings = load_settings()
     arn = settings.AGENT_RUNTIME_ARN
     if not arn:
@@ -128,7 +180,12 @@ def _invoke_runtime(job_id: str, tam_id: str, validated: dict[str, Any]) -> dict
     payload = {
         "job_id": job_id,
         "tam_id": tam_id,
-        "account_ids": validated["account_ids"],
+        "customer_id": validated.get("customer_id"),
+        "mode": validated.get("mode", 2),
+        "management_id": validated.get("management_id"),
+        "member_account_ids": validated.get("member_account_ids") or account_ids,
+        # Legacy key still consumed by the current orchestrator.
+        "account_ids": account_ids,
         "period": validated["period"],
         "customer_name": validated["customer_name"],
     }

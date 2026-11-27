@@ -31,10 +31,20 @@ def user_prompt_for_section(
     section_json: dict[str, Any],
     customer_name: str,
     period_label: str,
+    forms: list[str] | None = None,
 ) -> str:
+    """slides may already include '[form]' suffixes from plan_as_prompt_lines."""
+    form_line = ""
+    if forms:
+        form_line = (
+            "DECIDED FORMS (do not substitute another form): "
+            + ", ".join(forms)
+            + "\n"
+        )
     return (
         f"SECTION: {name}\n"
-        f"SLIDES TO BUILD (in order): {slides}\n"
+        f"SLIDES TO BUILD (in order, with the decided form): {slides}\n"
+        f"{form_line}"
         f"DATA (JSON): {json.dumps(section_json, default=str)}\n"
         f"CUSTOMER: {customer_name}   PERIOD: {period_label}\n"
         "Build these slides now.\n"

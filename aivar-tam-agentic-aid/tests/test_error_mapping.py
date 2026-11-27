@@ -62,6 +62,14 @@ def test_data_unavailable_is_insufficient() -> None:
     assert status == "insufficient"
 
 
+def test_organizations_not_in_use_is_insufficient() -> None:
+    status, *_ = classify_client_error(
+        _ce("AWSOrganizationsNotInUseException", "AWS Organizations is not in use"),
+        source_key="cost",
+    )
+    assert status == "insufficient"
+
+
 def test_opt_in_required_maps_insufficient() -> None:
     status, *_ = classify_client_error(
         _ce("OptInRequired", "The AWS Access Key Id needs a subscription"),
