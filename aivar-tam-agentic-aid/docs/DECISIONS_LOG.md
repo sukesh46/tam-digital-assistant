@@ -148,3 +148,13 @@ Finding: the attached skill and helpers reproduce the reference deck but do not 
 - Account IDs aliased to A01… in digests; renderer (not model) owns real IDs in tables.
 - Offline compare: `scripts/compare_authoring_modes.py`.
 - **Infra (propose only — STOP):** once `MODEL_PROVIDER=gateway` is the only production path, remove runtime role `Sid: BedrockModel` (`bedrock:InvokeModel|InvokeModelWithResponseStream|Converse|ConverseStream`) from `infra/10-app.yaml`. Keep Code Interpreter actions. Do not apply until owner approves.
+
+## Phase 7 registry backend (2026-12-04)
+- Standing DynamoDB `registry` table (`pk`/`sk`): `ORG#…/META`, `ORG#…/ACCT#…`, reverse `ACCT#…/ORG`, `REGISTRY/VERSION` (ADD bump).
+- `GET /api/registry` with ETag / If-None-Match → 304. `GET /api/portfolio` is a deprecated alias of the registry shape.
+- `POST /api/jobs` accepts `requested_by` (≤60, sanitised) and `use_management`; mode rules: Mode 1 only when opted in + single org + `management_status=verified`; else Mode 2 with `mode_reason` in `{user_opted_out, spans_organisations, management_unverified}`.
+- Orchestrator calls `validate_management_account` before collect when Mode 1 (D16).
+- `CROSS_ACCOUNT_MODE=off|external_id` (default off). ExternalId from SSM by parameter name only.
+- Seed: `deploy/seed_registry.py` (+ `.sh`) dry-run by default; `--yes` to write.
+- D14: portfolios AccessDenied no longer swallowed; API role gains `dynamodb:Query` on portfolios and GetItem/Query/Scan on registry.
+- **IAM propose only (STOP):** runtime `ssm:GetParameter` on `EXTERNAL_ID_PARAM_PREFIX/*` and broader `sts:AssumeRole` for customer accounts — UNVERIFIED whether org-condition scoping is possible. Do not enable `CROSS_ACCOUNT_MODE=external_id` in shared envs until approved.

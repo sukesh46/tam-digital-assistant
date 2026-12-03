@@ -1,13 +1,15 @@
 """Credential seam: one place that decides how we get credentials for an account.
 
-TEST MODE (default): assume the read-only role in the same account (no ExternalId).
-MEMBER MODE: uncomment ExternalId path; ExternalId must come from a server-side store.
+TEST MODE (CROSS_ACCOUNT_MODE=off): assume the read-only role in-account (no ExternalId).
+MEMBER MODE (CROSS_ACCOUNT_MODE=external_id): read ExternalId from SSM by parameter name
+(server-side only) and pass it to AssumeRole.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from typing import Any
 
 import boto3
 
@@ -17,6 +19,8 @@ log = logging.getLogger(__name__)
 
 # account_id -> (session, expires_at_epoch)
 _cache: dict[str, tuple[boto3.Session, float]] = {}
+# external_id_param -> value (short TTL not required; clear_cache resets)
+_external_id_cache: dict[str, str] = {}
 
 # Refresh 5 minutes before absolute expiry.
 _REFRESH_MARGIN_SECONDS = 300
@@ -25,6 +29,7 @@ _SESSION_DURATION = 3600
 
 def clear_cache() -> None:
     _cache.clear()
+    _external_id_cache.clear()
 
 
 def _assume(
@@ -57,7 +62,35 @@ def _assume(
     )
 
 
-def get_session_for(account_id: str, tam_id: str) -> boto3.Session:
+def lookup_external_id(
+    param_name: str,
+    *,
+    region: str,
+    ssm_client: Any | None = None,
+) -> str:
+    """Read ExternalId from SSM by parameter *name*. Never log the value."""
+    if not param_name:
+        raise RuntimeError("external_id_param is empty")
+    cached = _external_id_cache.get(param_name)
+    if cached:
+        return cached
+    client = ssm_client or boto3.client("ssm", region_name=region)
+    log.info("action=ssm_get_parameter name_suffix=%s", param_name[-24:])
+    resp = client.get_parameter(Name=param_name, WithDecryption=True)
+    value = str((resp.get("Parameter") or {}).get("Value") or "")
+    if not value:
+        raise RuntimeError(f"SSM parameter {param_name!r} is empty")
+    _external_id_cache[param_name] = value
+    return value
+
+
+def get_session_for(
+    account_id: str,
+    tam_id: str,
+    *,
+    external_id_param: str | None = None,
+    requested_by: str | None = None,
+) -> boto3.Session:
     """ONE place that decides how we get credentials for an account."""
     settings = load_settings()
     now = time.time()
@@ -66,14 +99,24 @@ def get_session_for(account_id: str, tam_id: str) -> boto3.Session:
     if hit and now < (hit[1] - _REFRESH_MARGIN_SECONDS):
         return hit[0]
 
-    session_name = f"tam-{tam_id}"
+    # CloudTrail-friendly session name; prefer requested_by audit field when set.
+    who = (requested_by or tam_id or "user").strip() or "user"
+    session_name = f"tam-{who}"
     role_arn = f"arn:aws:iam::{account_id}:role/{settings.READONLY_ROLE_NAME}"
 
-    # ---- TEST MODE (same account): assume the read-only role, NO ExternalId ----
-    sess = _assume(role_arn, session_name, region=settings.AWS_REGION)
-    # ---- MEMBER MODE: un-comment, and remove the lines above ----
-    # external_id = lookup_external_id(customer_id)  # server-side only, never user input
-    # sess = _assume(role_arn, session_name, external_id, region=settings.AWS_REGION)
+    external_id: str | None = None
+    if settings.CROSS_ACCOUNT_MODE == "external_id":
+        # # TODO(input-needed): IAM for ssm:GetParameter + broader sts:AssumeRole
+        # must be approved before enabling in shared environments (Phase 7 STOP).
+        param = external_id_param or ""
+        if not param:
+            # Fall back to prefix + account when org metadata not passed.
+            param = f"{settings.EXTERNAL_ID_PARAM_PREFIX.rstrip('/')}/{account_id}"
+        external_id = lookup_external_id(param, region=settings.AWS_REGION)
+
+    sess = _assume(
+        role_arn, session_name, external_id=external_id, region=settings.AWS_REGION
+    )
 
     _cache[account_id] = (sess, now + _SESSION_DURATION)
     return sess

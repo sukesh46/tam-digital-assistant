@@ -41,11 +41,18 @@ def run(payload: dict[str, Any]) -> None:
     start = date.fromisoformat(period["start"][:10])
     end = date.fromisoformat(period["end"][:10])
 
+    mode = int(payload.get("mode") or (1 if management_id else 2))
+    mode_reason = payload.get("mode_reason")
+    requested_by = str(payload.get("requested_by") or "")
+    external_id_param = payload.get("external_id_param")
+    external_id_param = str(external_id_param) if external_id_param else None
+
     progress = Progress(job_id)
     progress.set_running()
     progress.event(
         "info",
-        f"Review started (execution_mode={settings.EXECUTION_MODE})",
+        f"Review started (execution_mode={settings.EXECUTION_MODE} "
+        f"mode={mode} mode_reason={mode_reason or '-'})",
     )
 
     try:
@@ -64,8 +71,41 @@ def run(payload: dict[str, Any]) -> None:
         if management_id and management_id not in probe_ids:
             probe_ids.append(management_id)
         for aid in probe_ids:
-            sess = get_session_for(aid, tam_id)
+            sess = get_session_for(
+                aid,
+                tam_id,
+                external_id_param=external_id_param,
+                requested_by=requested_by or None,
+            )
             sess.client("sts", region_name=settings.AWS_REGION).get_caller_identity()
+
+        # D16: live identity check before collection when Mode 1 is active.
+        if mode == 1 and management_id:
+            from agent.pipeline.identity import (
+                IdentityValidationError,
+                validate_management_account,
+            )
+
+            mgmt_sess = get_session_for(
+                management_id,
+                tam_id,
+                external_id_param=external_id_param,
+                requested_by=requested_by or None,
+            )
+            try:
+                validate_management_account(
+                    management_id=management_id,
+                    member_ids=member_ids,
+                    sts_client=mgmt_sess.client(
+                        "sts", region_name=settings.AWS_REGION
+                    ),
+                    organizations_client=mgmt_sess.client(
+                        "organizations", region_name=settings.AWS_REGION
+                    ),
+                )
+            except IdentityValidationError as exc:
+                progress.step("assume_roles").fail(str(exc)[:200])
+                raise
         progress.step("assume_roles").done(f"{len(probe_ids)} account(s)")
 
         tasks = build_tasks(member_ids=member_ids, management_id=management_id)
@@ -132,6 +172,15 @@ def run(payload: dict[str, Any]) -> None:
         )
         meta = dict(slide_data.get("meta") or {})
         meta["report_type"] = report_type
+        meta["mode"] = mode
+        if mode_reason:
+            meta["mode_reason"] = mode_reason
+            meta["scope_note"] = (
+                "Cost data collected per account "
+                f"({mode_reason.replace('_', ' ')})."
+            )
+        if requested_by:
+            meta["requested_by"] = requested_by
         slide_data["meta"] = meta
         progress.step("normalise").done("slide_data ready")
 

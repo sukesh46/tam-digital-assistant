@@ -11,7 +11,14 @@ import boto3
 
 from backend.api.jobs import create_job, get_job, mark_failed, with_stalled
 from backend.api.models import new_runtime_session_id, validate_job_request
-from backend.api.portfolio import get_caller, portfolio_response
+from backend.api.portfolio import CustomerRef, Caller, get_caller
+from backend.api.registry import (
+    load_registry_store,
+    registry_maps,
+    registry_to_legacy_portfolio,
+    resolve_management_mode,
+    sanitize_requested_by,
+)
 from backend.api.validate import ValidationError, validate_job_payload
 from config.settings import load_settings
 
@@ -19,11 +26,23 @@ log = logging.getLogger(__name__)
 log.setLevel(logging.INFO)
 
 
-def _resp(status: int, body: dict[str, Any]) -> dict[str, Any]:
+def _resp(
+    status: int,
+    body: dict[str, Any] | str,
+    *,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    out_headers = {"content-type": "application/json"}
+    if headers:
+        out_headers.update(headers)
+    if isinstance(body, str):
+        payload = body
+    else:
+        payload = json.dumps(body, default=str)
     return {
         "statusCode": status,
-        "headers": {"content-type": "application/json"},
-        "body": json.dumps(body, default=str),
+        "headers": out_headers,
+        "body": payload,
     }
 
 
@@ -39,14 +58,38 @@ def _method(event: dict[str, Any]) -> str:
     ).upper()
 
 
+def _headers(event: dict[str, Any]) -> dict[str, str]:
+    raw = event.get("headers") or {}
+    return {str(k).lower(): str(v) for k, v in raw.items()}
+
+
 def _normalize_period(period: dict[str, Any]) -> tuple[str, str]:
     return str(period.get("start") or ""), str(period.get("end") or "")
+
+
+def _customers_from_registry(registry: dict[str, Any]) -> list[CustomerRef]:
+    out: list[CustomerRef] = []
+    for org in registry.get("organisations") or []:
+        out.append(
+            CustomerRef(
+                customer_id=str(org.get("org_id")),
+                customer_name=str(org.get("display_name") or org.get("org_id")),
+                management_id=(
+                    str(org["management_id"]) if org.get("management_id") else None
+                ),
+                member_account_ids=[
+                    str(a["account_id"]) for a in (org.get("accounts") or [])
+                ],
+            )
+        )
+    return out
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     settings = load_settings()
     method = _method(event)
     path = _path(event)
+    hdrs = _headers(event)
     log.info("api method=%s path=%s", method, path)
 
     if method == "GET" and path.rstrip("/").endswith("/health"):
@@ -63,12 +106,44 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             },
         )
 
+    # Standing registry (Phase 7). Prefer over per-TAM portfolios.
+    if method == "GET" and path.rstrip("/").endswith("/registry"):
+        try:
+            store = load_registry_store()
+            body = store.list_registry()
+        except PermissionError as exc:
+            return _resp(403, {"error": str(exc), "code": "registry_access_denied"})
+        etag = f"\"{body.get('version', 0)}\""
+        inm = hdrs.get("if-none-match", "").strip()
+        if inm and inm == etag:
+            return _resp(304, "", headers={"ETag": etag})
+        return _resp(200, body, headers={"ETag": etag})
+
     caller = get_caller(event)
+    registry_body: dict[str, Any] | None = None
+    try:
+        store = load_registry_store()
+        registry_body = store.list_registry()
+        if registry_body.get("organisations"):
+            caller = Caller(
+                tam_id=caller.tam_id,
+                customers=_customers_from_registry(registry_body),
+            )
+    except PermissionError as exc:
+        log.error("registry load failed: %s", exc)
+        if path.rstrip("/").endswith("/portfolio"):
+            return _resp(403, {"error": str(exc), "code": "registry_access_denied"})
+        # Jobs still need a caller; fall through to portfolio-only if present.
 
     if method == "GET" and path.rstrip("/").endswith("/portfolio"):
+        if registry_body is not None:
+            body = registry_to_legacy_portfolio(registry_body, tam_id=caller.tam_id)
+            return _resp(200, body)
+        from backend.api.portfolio import portfolio_response
+
         body = portfolio_response(caller)
-        # Legacy flat list kept for the current SPA until Phase 9.
         body["account_ids"] = caller.account_ids
+        body["deprecated"] = True
         return _resp(200, body)
 
     if method == "POST" and path.rstrip("/").endswith("/jobs"):
@@ -76,6 +151,13 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             body = json.loads(event.get("body") or "{}")
             period = body.get("period") or {}
             start, end = _normalize_period(period)
+            try:
+                requested_by = sanitize_requested_by(body.get("requested_by"))
+            except ValueError as exc:
+                return _resp(
+                    400,
+                    {"error": str(exc), "code": "bad_requested_by", "offending_ids": []},
+                )
 
             if body.get("customer_id") or "member_account_ids" in body:
                 validated = validate_job_payload(
@@ -90,7 +172,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 )
                 account_ids = list(validated["member_account_ids"])
             else:
-                # Legacy Mode-2-only body: {account_ids, period, customer_name}
                 from agent.pipeline.reports import normalize_report_type
 
                 try:
@@ -123,6 +204,28 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                     "report_type": report_type,
                 }
                 account_ids = list(legacy["account_ids"])
+
+            # Phase 7.5 — management mode from registry rules (overrides bare Mode 1).
+            use_mgmt = bool(body.get("use_management"))
+            if "use_management" not in body:
+                # Legacy: presence of management_id means opted in.
+                use_mgmt = bool(validated.get("management_id"))
+            if registry_body is not None:
+                org_by_id, account_to_org = registry_maps(registry_body)
+                mode_res = resolve_management_mode(
+                    use_management=use_mgmt,
+                    selected_account_ids=account_ids,
+                    org_by_id=org_by_id,
+                    account_to_org=account_to_org,
+                )
+                validated["mode"] = mode_res.mode
+                validated["management_id"] = mode_res.management_id
+                validated["mode_reason"] = mode_res.mode_reason
+            else:
+                validated.setdefault("mode_reason", None)
+
+            if requested_by:
+                log.info("job_requested_by=%s", requested_by)
         except ValidationError as exc:
             return _resp(
                 exc.http_status,
@@ -143,8 +246,12 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             account_ids=account_ids,
             period=validated["period"],
             report_type=str(validated.get("report_type") or "sbr"),
+            requested_by=requested_by,
+            mode=int(validated.get("mode") or 2),
+            mode_reason=validated.get("mode_reason"),
+            management_id=validated.get("management_id"),
         )
-        return _invoke_runtime(job_id, caller.tam_id, validated, account_ids)
+        return _invoke_runtime(job_id, caller.tam_id, validated, account_ids, requested_by)
 
     parts = [p for p in path.split("/") if p]
     if "jobs" in parts:
@@ -187,6 +294,7 @@ def _invoke_runtime(
     tam_id: str,
     validated: dict[str, Any],
     account_ids: list[str],
+    requested_by: str = "",
 ) -> dict[str, Any]:
     settings = load_settings()
     arn = settings.AGENT_RUNTIME_ARN
@@ -199,6 +307,7 @@ def _invoke_runtime(
         "tam_id": tam_id,
         "customer_id": validated.get("customer_id"),
         "mode": validated.get("mode", 2),
+        "mode_reason": validated.get("mode_reason"),
         "management_id": validated.get("management_id"),
         "member_account_ids": validated.get("member_account_ids") or account_ids,
         # Legacy key still consumed by the current orchestrator.
@@ -206,6 +315,7 @@ def _invoke_runtime(
         "period": validated["period"],
         "customer_name": validated["customer_name"],
         "report_type": validated.get("report_type") or "sbr",
+        "requested_by": requested_by,
     }
     try:
         client.invoke_agent_runtime(

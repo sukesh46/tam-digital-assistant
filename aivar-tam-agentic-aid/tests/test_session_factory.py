@@ -58,3 +58,45 @@ def test_assume_passes_external_id_only_when_set() -> None:
             kwargs2 = sts.assume_role.call_args.kwargs
             assert kwargs2["ExternalId"] == "abc"
             assert sess_cls.called
+
+
+def test_external_id_mode_reads_ssm(monkeypatch) -> None:
+    import importlib
+
+    import config.settings as settings_mod
+
+    monkeypatch.setenv("CROSS_ACCOUNT_MODE", "external_id")
+    importlib.reload(settings_mod)
+    sf.clear_cache()
+
+    ssm = MagicMock()
+    ssm.get_parameter.return_value = {"Parameter": {"Value": "ext-secret"}}
+    sts = MagicMock()
+    sts.assume_role.return_value = {
+        "Credentials": {
+            "AccessKeyId": "A",
+            "SecretAccessKey": "B",
+            "SessionToken": "C",
+        }
+    }
+
+    def client_factory(service, region_name=None):  # noqa: ANN001
+        if service == "ssm":
+            return ssm
+        if service == "sts":
+            return sts
+        raise AssertionError(service)
+
+    with patch("boto3.client", side_effect=client_factory):
+        with patch("boto3.Session"):
+            sf.get_session_for(
+                "111122223333",
+                "tam-x",
+                external_id_param="/aivar-tam-aid/external-id/cust",
+                requested_by="Jordan",
+            )
+    assert ssm.get_parameter.call_args.kwargs["Name"].endswith("cust")
+    assert sts.assume_role.call_args.kwargs["ExternalId"] == "ext-secret"
+    assert sts.assume_role.call_args.kwargs["RoleSessionName"].startswith("tam-Jordan")
+    monkeypatch.delenv("CROSS_ACCOUNT_MODE", raising=False)
+    importlib.reload(settings_mod)

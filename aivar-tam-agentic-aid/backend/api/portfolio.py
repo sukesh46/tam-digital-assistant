@@ -68,14 +68,31 @@ def get_caller(event: dict[str, Any] | None = None) -> Caller:
     tbl = ddb.Table(table)
 
     # v2: query by tam_id (PK) with customer_id SK. v1 legacy: single item PK=tam_id.
+    # D14: do not swallow AccessDenied — log and surface it.
+    from botocore.exceptions import ClientError
+
     customers: list[CustomerRef] = []
+    items: list[dict[str, Any]] = []
     try:
         resp = tbl.query(
             KeyConditionExpression="tam_id = :t",
             ExpressionAttributeValues={":t": tam_id},
         )
         items = list(resp.get("Items") or [])
-    except Exception:  # noqa: BLE001 — table may still be legacy shape
+    except ClientError as exc:
+        code = ((exc.response or {}).get("Error") or {}).get("Code")
+        if code in {"AccessDeniedException", "AccessDenied"}:
+            import logging
+
+            logging.getLogger(__name__).error(
+                "portfolios AccessDenied (D14) tam_id=%s", tam_id
+            )
+            raise PermissionError(
+                "portfolios table AccessDenied — API role needs dynamodb:Query"
+            ) from exc
+        # ValidationException / resource not found → try legacy GetItem
+        items = []
+    except Exception:  # noqa: BLE001 — unexpected shape; try legacy
         items = []
 
     if not items:

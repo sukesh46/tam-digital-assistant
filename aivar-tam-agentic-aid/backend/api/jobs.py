@@ -23,6 +23,10 @@ def create_job(
     account_ids: list[str],
     period: dict[str, str],
     report_type: str = "sbr",
+    requested_by: str = "",
+    mode: int | None = None,
+    mode_reason: str | None = None,
+    management_id: str | None = None,
 ) -> str:
     job_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
@@ -34,6 +38,10 @@ def create_job(
         "account_ids": account_ids,
         "period": period,
         "report_type": report_type,
+        "requested_by": requested_by or "",
+        "mode": mode if mode is not None else (1 if management_id else 2),
+        "mode_reason": mode_reason or "",
+        "management_id": management_id or "",
         "status": "queued",
         "stage": "assume_roles",
         "percent": 0,

@@ -167,6 +167,32 @@ Resources:
         - Key: Managed-By
           Value: cloudformation
 
+  # Phase 7: standing organisation/account registry (replaces per-TAM portfolios).
+  RegistryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${PrefixName}-registry"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      Tags:
+        - Key: Project
+          Value: aivar-tam-aid
+        - Key: Owner
+          Value: !Ref OwnerTag
+        - Key: Environment
+          Value: test
+        - Key: Managed-By
+          Value: cloudformation
+
   RuntimeRole:
     Type: AWS::IAM::Role
     Properties:
@@ -309,7 +335,15 @@ Resources:
                 Effect: Allow
                 Action:
                   - dynamodb:GetItem
+                  - dynamodb:Query
                 Resource: !GetAtt PortfoliosTable.Arn
+              - Sid: RegistryRead
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                Resource: !GetAtt RegistryTable.Arn
               - Sid: InvokeRuntime
                 Effect: Allow
                 Action:
@@ -358,12 +392,14 @@ Resources:
           LITELLM_MODEL: !Ref LiteLLMModel
           JOBS_TABLE: !Ref JobsTable
           PORTFOLIOS_TABLE: !Ref PortfoliosTable
+          REGISTRY_TABLE: !Ref RegistryTable
           OUTPUT_BUCKET: !Ref OutputsBucket
           AGENT_RUNTIME_ARN: !GetAtt AgentRuntime.AgentRuntimeArn
           DEFAULT_TAM_ID: !Ref PortfolioSeedTamId
           STACK_PREFIX: !Ref PrefixName
           READONLY_ROLE_NAME: !Sub "${PrefixName}-readonly"
           EXECUTION_MODE: !Ref ExecutionMode
+          CROSS_ACCOUNT_MODE: "off"
       Tags:
         - Key: Project
           Value: aivar-tam-aid
@@ -403,6 +439,12 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: GET /api/portfolio
+      Target: !Sub "integrations/${HttpIntegration}"
+  RouteRegistry:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/registry
       Target: !Sub "integrations/${HttpIntegration}"
   RouteJobsPost:
     Type: AWS::ApiGatewayV2::Route
@@ -768,6 +810,8 @@ Outputs:
     Value: !Ref JobsTable
   PortfoliosTableName:
     Value: !Ref PortfoliosTable
+  RegistryTableName:
+    Value: !Ref RegistryTable
   FrontendBucketName:
     Value: !Ref FrontendBucket
   CollectStateMachineArn:

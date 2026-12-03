@@ -64,8 +64,11 @@ class Settings:
     EXTERNAL_ID_PARAM_PREFIX: str
     JOBS_TABLE: str
     OUTPUT_BUCKET: str
-    PORTFOLIOS_TABLE: str
+    PORTFOLIOS_TABLE: str  # deprecated: prefer REGISTRY_TABLE
+    REGISTRY_TABLE: str
     CUSTOMERS_TABLE: str
+    # off | external_id — ExternalId AssumeRole path (Phase 7.5)
+    CROSS_ACCOUNT_MODE: str
     AGENT_RUNTIME_ARN: str
     COLLECT_STATE_MACHINE_ARN: str
     # Global / single-region AWS APIs (verified endpoints)
@@ -123,6 +126,11 @@ def load_settings() -> Settings:
         "DECK_AUTHORING_MODE",
         os.getenv("DECK_AUTHORING_MODE", "snippets"),
         frozenset({"spec", "snippets"}),
+    )
+    cross_account_mode = _require_one_of(
+        "CROSS_ACCOUNT_MODE",
+        os.getenv("CROSS_ACCOUNT_MODE", "off"),
+        frozenset({"off", "external_id"}),
     )
     llm_base = (
         os.getenv("LLM_GATEWAY_BASE_URL")
@@ -232,7 +240,9 @@ def load_settings() -> Settings:
         JOBS_TABLE=os.getenv("JOBS_TABLE", ""),
         OUTPUT_BUCKET=os.getenv("OUTPUT_BUCKET", ""),
         PORTFOLIOS_TABLE=os.getenv("PORTFOLIOS_TABLE", ""),
+        REGISTRY_TABLE=os.getenv("REGISTRY_TABLE", ""),
         CUSTOMERS_TABLE=os.getenv("CUSTOMERS_TABLE", ""),
+        CROSS_ACCOUNT_MODE=cross_account_mode,
         AGENT_RUNTIME_ARN=os.getenv("AGENT_RUNTIME_ARN", ""),
         COLLECT_STATE_MACHINE_ARN=os.getenv("COLLECT_STATE_MACHINE_ARN", ""),
         # Cost Explorer, Cost Optimization Hub, Support: us-east-1 only.

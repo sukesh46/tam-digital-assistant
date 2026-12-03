@@ -51,6 +51,8 @@ _ENV_KEYS = (
     "JOBS_TABLE",
     "OUTPUT_BUCKET",
     "PORTFOLIOS_TABLE",
+    "REGISTRY_TABLE",
+    "CROSS_ACCOUNT_MODE",
     "CUSTOMERS_TABLE",
     "CE_REGION",
     "COH_REGION",
@@ -218,6 +220,9 @@ def test_env_example_documents_v2_knobs() -> None:
         "LITELLM_SECRET_ARN",
         "AI_GATEWAY_BASE_URL",
         "AI_GATEWAY_API_KEY",
+        "CROSS_ACCOUNT_MODE",
+        "DECK_AUTHORING_MODE",
+        "LLM_GATEWAY_BASE_URL",
     ):
         assert key in text, key
     assert "AWS_ACCESS_KEY_ID" not in text
