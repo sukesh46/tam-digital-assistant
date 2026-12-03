@@ -126,58 +126,74 @@ export function ResultsPage() {
     <div className="space-y-8">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-[22px] font-semibold text-ink">Results</h2>
+          <h2 className="text-[22px] font-semibold text-navy-900">Results</h2>
           <p className="mt-1 text-sm text-muted">
-            {job.customer_name || 'Quarterly review'} ·{' '}
+            {job.customer_name || 'Business review'} ·{' '}
             <span className="font-mono text-xs">{jobId}</span>
           </p>
         </div>
-        {limited ? (
-          <StatusChip label="Completed with limited data" tone="amber" dot />
-        ) : (
-          <StatusChip label="Complete" tone="green" dot />
-        )}
+        <div className="flex flex-wrap gap-2">
+          {job.report_type ? (
+            <StatusChip
+              label={String(job.report_type).toUpperCase()}
+              tone="blue"
+            />
+          ) : null}
+          {limited ? (
+            <StatusChip label="Completed with limited data" tone="amber" dot />
+          ) : (
+            <StatusChip label="Complete" tone="green" dot />
+          )}
+        </div>
       </div>
 
-      {limited ? (
+      {limited || job.mode_reason ? (
         <div
           className="rounded-[14px] border border-chip-amber bg-[#FFF6E5] px-4 py-3 text-sm text-ink"
           role="status"
         >
-          This deck was generated with limited data. Sources that were unavailable
-          are marked &apos;Insufficient data&apos; in the deck.
+          {limited
+            ? 'This deck was generated with limited data. Unavailable sources are marked Insufficient data in the deck. '
+            : null}
+          {job.mode_reason
+            ? `Scope: cost collected per account (${String(job.mode_reason).replace(/_/g, ' ')}).`
+            : null}
         </div>
       ) : null}
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <KpiTile label="Slides" value={slides} />
-        <KpiTile label="Sources collected" value={`${collected}/7`} />
+        <KpiTile
+          label="Sources collected"
+          value={`${collected}/7`}
+          ring={collected / 7}
+        />
         <KpiTile label="Insufficient sections" value={String(insuffCount)} />
         <KpiTile label="Build mode" value={buildMode} />
       </div>
 
-      <div className="flex flex-wrap items-center gap-4 rounded-[14px] border border-hairline p-4">
-        <div className="flex h-12 w-12 items-center justify-center rounded-[14px] bg-tile-bg text-blue-4">
+      <div className="flex flex-wrap items-center gap-4 rounded-[14px] border border-hairline bg-navy-900 p-4 text-white">
+        <div className="flex h-12 w-12 items-center justify-center rounded-[14px] bg-white/10">
           <FileSpreadsheet size={22} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold text-ink">
+          <div className="truncate text-sm font-semibold">
             {fileNameFromKey(result.s3_key)}
           </div>
-          <div className="text-xs text-muted">
+          <div className="text-xs text-navy-100">
             {dlState === 'expired'
               ? 'Download link expired — request again'
               : 'Presigned download · expires in 15 minutes'}
           </div>
           {dlError ? (
-            <p className="text-xs text-chip-red-text">{dlError}</p>
+            <p className="text-xs text-red-200">{dlError}</p>
           ) : null}
         </div>
         <button
           type="button"
           disabled={job.status !== 'succeeded' || download.isPending}
           onClick={() => download.mutate()}
-          className="inline-flex items-center gap-2 rounded-[14px] bg-blue-4 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40"
+          className="inline-flex items-center gap-2 rounded-[14px] bg-white px-4 py-2.5 text-sm font-semibold text-navy-900 disabled:opacity-40"
         >
           <Download size={16} />
           {download.isPending
@@ -188,7 +204,13 @@ export function ResultsPage() {
         </button>
       </div>
 
-      <Heatmap job={job} />
+      <section className="grid gap-6 lg:grid-cols-2">
+        <div>
+          <h3 className="mb-3 text-sm font-semibold text-navy-900">Source status</h3>
+          <SourceDoughnut sources={sources} />
+        </div>
+        <Heatmap job={job} />
+      </section>
 
       <section>
         <h3 className="mb-3 text-[22px] font-semibold text-ink">Sections</h3>
@@ -229,6 +251,74 @@ export function ResultsPage() {
   )
 }
 
+function SourceDoughnut({
+  sources,
+}: {
+  sources: Job['sources']
+}) {
+  const counts = { ok: 0, insufficient: 0, error: 0, other: 0 }
+  for (const s of Object.values(sources || {})) {
+    const st = String(s.status || '')
+    if (st === 'ok') counts.ok += 1
+    else if (st === 'insufficient') counts.insufficient += 1
+    else if (st === 'error' || st === 'denied') counts.error += 1
+    else counts.other += 1
+  }
+  const total = Math.max(1, counts.ok + counts.insufficient + counts.error + counts.other)
+  const parts = [
+    { n: counts.ok, color: '#1e8a3e', label: 'ok' },
+    { n: counts.insufficient, color: '#d98e04', label: 'limited' },
+    { n: counts.error, color: '#c0392b', label: 'error' },
+    { n: counts.other, color: '#bcc9ee', label: 'other' },
+  ]
+  let angle = 0
+  const slices = parts
+    .filter((p) => p.n > 0)
+    .map((p) => {
+      const sweep = (p.n / total) * 360
+      const start = angle
+      angle += sweep
+      return { ...p, start, sweep }
+    })
+  return (
+    <div className="flex items-center gap-4 rounded-[14px] border border-hairline p-4">
+      <svg width="96" height="96" viewBox="0 0 42 42" aria-hidden>
+        {slices.map((s) => {
+          const r = 15.915
+          const circ = 2 * Math.PI * r
+          const dash = (s.n / total) * circ
+          const gap = circ - dash
+          const rot = (s.start / 360) * circ
+          return (
+            <circle
+              key={s.label}
+              cx="21"
+              cy="21"
+              r={r}
+              fill="transparent"
+              stroke={s.color}
+              strokeWidth="6"
+              strokeDasharray={`${dash} ${gap}`}
+              strokeDashoffset={-rot}
+            />
+          )
+        })}
+      </svg>
+      <ul className="space-y-1 text-xs">
+        {parts.map((p) => (
+          <li key={p.label} className="flex items-center gap-2">
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{ background: p.color }}
+            />
+            {p.label}: {p.n}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 function PastRuns({
   past,
   pastQueries,
@@ -239,48 +329,58 @@ function PastRuns({
   if (!past.length) return null
   return (
     <section>
-      <h3 className="mb-3 text-sm font-semibold text-ink">Past runs</h3>
-      <ul className="divide-y divide-hairline rounded-[14px] border border-hairline">
-        {past.map((p, i) => {
-          const remote = pastQueries[i]?.data
-          const status = remote?.status || p.status || '—'
-          return (
-            <li
-              key={p.job_id}
-              className="flex flex-wrap items-center justify-between gap-2 px-4 py-3"
-            >
-              <div>
-                <div className="text-sm font-semibold text-ink">
-                  {p.customer_name || 'Review'}
-                </div>
-                <div className="font-mono text-[11px] text-muted">{p.job_id}</div>
-              </div>
-              <div className="flex items-center gap-2">
-                <StatusChip
-                  label={String(status)}
-                  tone={
-                    status === 'succeeded'
-                      ? 'green'
-                      : status === 'failed'
-                        ? 'red'
-                        : 'blue'
-                  }
-                />
-                <Link
-                  to={
-                    status === 'succeeded'
-                      ? `/results/${p.job_id}`
-                      : `/run/${p.job_id}`
-                  }
-                  className="text-sm font-medium text-blue-4"
-                >
-                  Open
-                </Link>
-              </div>
-            </li>
-          )
-        })}
-      </ul>
+      <h3 className="mb-3 text-sm font-semibold text-navy-900">Past runs</h3>
+      <div className="overflow-hidden rounded-[14px] border border-hairline">
+        <table className="w-full text-left text-sm">
+          <thead className="bg-tile-bg text-xs uppercase text-muted">
+            <tr>
+              <th className="px-3 py-2">Customer</th>
+              <th className="px-3 py-2">Status</th>
+              <th className="px-3 py-2">Open</th>
+            </tr>
+          </thead>
+          <tbody>
+            {past.map((p, i) => {
+              const remote = pastQueries[i]?.data
+              const status = remote?.status || p.status || '—'
+              return (
+                <tr key={p.job_id} className="border-t border-hairline">
+                  <td className="px-3 py-2">
+                    <div className="font-semibold text-ink">
+                      {p.customer_name || 'Review'}
+                    </div>
+                    <div className="font-mono text-[11px] text-muted">{p.job_id}</div>
+                  </td>
+                  <td className="px-3 py-2">
+                    <StatusChip
+                      label={String(status)}
+                      tone={
+                        status === 'succeeded'
+                          ? 'green'
+                          : status === 'failed'
+                            ? 'red'
+                            : 'blue'
+                      }
+                    />
+                  </td>
+                  <td className="px-3 py-2">
+                    <Link
+                      to={
+                        status === 'succeeded'
+                          ? `/results/${p.job_id}`
+                          : `/run/${p.job_id}`
+                      }
+                      className="text-sm font-medium text-navy-700"
+                    >
+                      Open
+                    </Link>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
     </section>
   )
 }

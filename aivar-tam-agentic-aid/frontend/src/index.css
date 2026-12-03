@@ -12,6 +12,13 @@
   --color-blue-2: #bcc9ee;
   --color-blue-3: #7591df;
   --color-blue-4: #2850c7;
+  /* Navy scale (white + navy UI; AA text on white / on navy) */
+  --color-navy-50: #eef2f8;
+  --color-navy-100: #d9e2f0;
+  --color-navy-200: #b3c5e0;
+  --color-navy-500: #2f4d7a;
+  --color-navy-700: #1a3358;
+  --color-navy-900: #0f1f38;
   --color-seg-dark: #4b70d7;
   --color-seg-light: #bccaeb;
   --color-chip-green-bg: #e6f6ec;
@@ -80,4 +87,11 @@
 
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse-soft,
+  .shimmer {
+    animation: none !important;
+  }
 }

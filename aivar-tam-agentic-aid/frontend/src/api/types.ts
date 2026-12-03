@@ -1,3 +1,13 @@
+import type { RegistryResponse } from '../lib/registryTypes'
+
+export type { RegistryResponse }
+export type {
+  ManagementStatus,
+  ModeReason,
+  RegistryAccount,
+  RegistryOrganisation,
+} from '../lib/registryTypes'
+
 export type JobStatus =
   | 'queued'
   | 'running'
@@ -9,10 +19,13 @@ export type StepState = 'pending' | 'running' | 'done' | 'warn' | 'failed'
 
 export type SourceStatus = 'ok' | 'insufficient' | 'denied' | 'error' | 'partial'
 
+export type ReportType = 'sbr' | 'qbr'
+
 export interface HealthResponse {
   ok: boolean
   status?: string
   model_id: string
+  model_provider?: string
   region: string
   execution_mode?: string
   max_accounts?: number
@@ -30,6 +43,7 @@ export interface PortfolioResponse {
   customers: CustomerRef[]
   /** Legacy flat list kept during transition. */
   account_ids?: string[]
+  deprecated?: boolean
 }
 
 export interface JobStep {
@@ -76,14 +90,25 @@ export interface Job {
   sources?: Record<string, SourceInfo>
   result?: JobResult
   error?: string
+  report_type?: ReportType | string
+  requested_by?: string
+  mode?: number | string
+  mode_reason?: string
+  management_id?: string
+  accounts_done?: Record<string, string> | number
 }
 
 export interface CreateJobBody {
-  customer_id: string
-  management_id: string | null
-  member_account_ids: string[]
+  customer_id?: string
+  management_id?: string | null
+  member_account_ids?: string[]
+  /** Legacy flat list when selection spans organisations. */
+  account_ids?: string[]
   period: { start: string; end: string }
   customer_name: string
+  report_type?: ReportType
+  requested_by?: string
+  use_management?: boolean
 }
 
 export class ApiError extends Error {
@@ -111,6 +136,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   support: 'Support cases',
   inventory: 'Inventory',
   security: 'Security posture',
+  cross_account: 'Cross-account refs',
 }
 
 /** Payer-scoped in Mode 1; greyed in the form when management is empty. */

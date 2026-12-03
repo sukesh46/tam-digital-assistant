@@ -4,6 +4,7 @@ import {
   type HealthResponse,
   type Job,
   type PortfolioResponse,
+  type RegistryResponse,
 } from './types'
 
 let cachedBase: string | null = null
@@ -26,16 +27,21 @@ async function apiBase(): Promise<string> {
 
 async function request<T>(
   path: string,
-  init?: RequestInit & { signal?: AbortSignal },
-): Promise<T> {
+  init?: RequestInit & { signal?: AbortSignal; etag?: string },
+): Promise<T & { _etag?: string; _notModified?: boolean }> {
   const base = await apiBase()
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    ...(init?.headers as Record<string, string> | undefined),
+  }
+  if (init?.etag) headers['If-None-Match'] = init.etag
   const res = await fetch(`${base}${path}`, {
     ...init,
-    headers: {
-      'content-type': 'application/json',
-      ...(init?.headers || {}),
-    },
+    headers,
   })
+  if (res.status === 304) {
+    return { _notModified: true } as T & { _notModified: boolean }
+  }
   const text = await res.text()
   let body: Record<string, unknown> = {}
   try {
@@ -53,15 +59,21 @@ async function request<T>(
         : [],
     })
   }
-  return body as T
+  const etag = res.headers.get('ETag') || undefined
+  return { ...(body as T), _etag: etag }
 }
 
 export function getHealth(signal?: AbortSignal) {
   return request<HealthResponse>('/health', { signal })
 }
 
+/** @deprecated Prefer getRegistry. */
 export function getPortfolio(signal?: AbortSignal) {
   return request<PortfolioResponse>('/portfolio', { signal })
+}
+
+export function getRegistry(signal?: AbortSignal, etag?: string) {
+  return request<RegistryResponse>('/registry', { signal, etag })
 }
 
 export function createJob(body: CreateJobBody, signal?: AbortSignal) {

@@ -178,13 +178,37 @@ export function LiveRunPage() {
       ) : null}
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiTile label="Elapsed" value={formatElapsed(elapsedMs)} />
-        <KpiTile label="Stage" value={stageTitle} hint={stageDetail} />
-        <KpiTile label="Sources done" value={sourcesDone(job)} />
         <KpiTile
-          label="Accounts"
-          value={String(job?.account_ids?.length ?? '—')}
+          label="Accounts done"
+          value={(() => {
+            const total = job?.account_ids?.length || 0
+            const doneMap = job?.accounts_done
+            const done =
+              typeof doneMap === 'object' && doneMap
+                ? Object.keys(doneMap).length
+                : typeof doneMap === 'number'
+                  ? doneMap
+                  : 0
+            return `${done}/${total || '—'}`
+          })()}
+          ring={(() => {
+            const total = job?.account_ids?.length || 0
+            if (!total) return 0
+            const doneMap = job?.accounts_done
+            const done =
+              typeof doneMap === 'object' && doneMap
+                ? Object.keys(doneMap).length
+                : 0
+            return done / total
+          })()}
+          highlight={!terminal}
         />
+        <KpiTile label="Sources ok" value={sourcesDone(job)} ring={(() => {
+          const [ok, total] = sourcesDone(job).split('/').map(Number)
+          return total ? (ok || 0) / total : 0
+        })()} />
+        <KpiTile label="Elapsed" value={formatElapsed(elapsedMs)} />
+        <KpiTile label="Stage" value={stageTitle} hint={stageDetail} highlight />
       </div>
 
       <ProgressBar steps={steps} />
@@ -195,10 +219,68 @@ export function LiveRunPage() {
           <Stepper steps={steps} />
         </section>
         <section>
-          <h3 className="mb-3 text-sm font-semibold text-ink">Live activity</h3>
-          <ActivityFeed events={job?.events} />
+          <h3 className="mb-3 text-sm font-semibold text-ink">Activity log</h3>
+          <div className="overflow-hidden rounded-[14px] border border-hairline">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-tile-bg text-xs uppercase text-muted">
+                <tr>
+                  <th className="px-3 py-2 font-semibold">Time</th>
+                  <th className="px-3 py-2 font-semibold">Status</th>
+                  <th className="px-3 py-2 font-semibold">Message</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(job?.events || []).slice(-12).map((ev, i) => (
+                  <tr key={`${ev.t}-${i}`} className="border-t border-hairline">
+                    <td className="px-3 py-2 font-mono text-xs text-muted">
+                      {String(ev.t).slice(11, 19) || '—'}
+                    </td>
+                    <td className="px-3 py-2">
+                      <StatusChip
+                        label={ev.level || 'info'}
+                        tone={
+                          ev.level === 'error'
+                            ? 'red'
+                            : ev.level === 'warn'
+                              ? 'amber'
+                              : 'blue'
+                        }
+                      />
+                    </td>
+                    <td className="px-3 py-2 text-ink">{ev.msg}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!job?.events?.length ? (
+              <p className="px-3 py-4 text-sm text-muted">Waiting for events…</p>
+            ) : null}
+          </div>
+          <div className="sr-only">
+            <ActivityFeed events={job?.events} />
+          </div>
         </section>
       </div>
+
+      {job?.accounts_done && typeof job.accounts_done === 'object' ? (
+        <section>
+          <h3 className="mb-3 text-sm font-semibold text-ink">Per-account progress</h3>
+          <ul className="max-h-48 overflow-auto rounded-[14px] border border-hairline">
+            {Object.entries(job.accounts_done).map(([id, st]) => (
+              <li
+                key={id}
+                className="flex items-center justify-between border-t border-hairline px-3 py-2 first:border-t-0"
+              >
+                <span className="font-mono text-xs">{id}</span>
+                <StatusChip
+                  label={String(st)}
+                  tone={st === 'ok' ? 'green' : st === 'failed' ? 'red' : 'amber'}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </div>
   )
 }

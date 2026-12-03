@@ -158,3 +158,9 @@ Finding: the attached skill and helpers reproduce the reference deck but do not 
 - Seed: `deploy/seed_registry.py` (+ `.sh`) dry-run by default; `--yes` to write.
 - D14: portfolios AccessDenied no longer swallowed; API role gains `dynamodb:Query` on portfolios and GetItem/Query/Scan on registry.
 - **IAM propose only (STOP):** runtime `ssm:GetParameter` on `EXTERNAL_ID_PARAM_PREFIX/*` and broader `sts:AssumeRole` for customer accounts — UNVERIFIED whether org-condition scoping is possible. Do not enable `CROSS_ACCOUNT_MODE=external_id` in shared envs until approved.
+
+## Phase 8 frontend (2026-12-04)
+- White + navy AppShell (rail + navy header); New Review uses organisation cards, search/filter, sticky SBR|QBR bar, management switch when it qualifies, count guard from `/health.max_accounts`.
+- Added pinned deps: `@tanstack/react-virtual@3.13.12`, `vitest@3.2.4`, Testing Library + jsdom (needed for Phase 8 acceptance; owner asked to finish remaining tasks).
+- Live Run: ring KPI tiles, activity table, per-account progress. Results: report-type chip, scope note, source doughnut, navy download, past-runs table.
+- Gateway URL/key still placeholders (`# TODO(input-needed)`).
