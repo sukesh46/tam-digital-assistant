@@ -59,3 +59,9 @@ def test_registry_route_and_env() -> None:
     assert "REGISTRY_TABLE" in env
     assert env.get("CROSS_ACCOUNT_MODE") == "off"
     assert "RegistryTableName" in doc["Outputs"]
+
+
+def test_registry_table_is_protected_from_stack_delete_and_has_pitr() -> None:
+    res = _load_cfn(TEMPLATE)["Resources"]["RegistryTable"]
+    assert res["DeletionPolicy"] == "Retain" and res["UpdateReplacePolicy"] == "Retain"
+    assert res["Properties"]["PointInTimeRecoverySpecification"]["PointInTimeRecoveryEnabled"] is True

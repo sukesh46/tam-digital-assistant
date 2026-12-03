@@ -103,3 +103,42 @@ export function friendlyEventMessage(msg: string): string {
   }
   return msg
 }
+
+export type ChipTone = 'green' | 'red' | 'amber' | 'blue' | 'grey' | 'muted'
+
+/** Registry management/account verification status as a labelled chip. */
+export function registryStatusChip(status: string | undefined | null): {
+  label: string
+  tone: ChipTone
+} {
+  switch (status) {
+    case 'verified':
+      return { label: 'Verified', tone: 'green' }
+    case 'unverified':
+      return { label: 'Unverified', tone: 'amber' }
+    case 'unreachable':
+      return { label: 'Unreachable', tone: 'red' }
+    default:
+      return { label: 'Unknown', tone: 'grey' }
+  }
+}
+
+/** Per-account run state (job.account_status) as a labelled chip. */
+export function accountRunChip(status: string): { label: string; tone: ChipTone } {
+  switch (status) {
+    case 'queued':
+      return { label: 'Queued', tone: 'grey' }
+    case 'running':
+      return { label: 'Running', tone: 'blue' }
+    case 'ok':
+      return { label: 'Done', tone: 'green' }
+    case 'partial':
+      return { label: 'Partial', tone: 'amber' }
+    case 'failed':
+      return { label: 'Failed', tone: 'red' }
+    case 'timed_out':
+      return { label: 'Timed out', tone: 'red' }
+    default:
+      return { label: status, tone: 'amber' }
+  }
+}

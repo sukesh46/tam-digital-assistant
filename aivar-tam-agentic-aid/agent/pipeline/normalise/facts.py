@@ -393,6 +393,139 @@ def build_inventory_facts(
     return facts
 
 
+def _count_fact(
+    fact_id: str, text: str, n: int, *, severity: Severity = "info",
+    accounts: Sequence[str] = (),
+) -> Fact:
+    return Fact(
+        id=fact_id,
+        text=text,
+        value=Decimal(n),
+        unit="count",
+        direction="none",
+        source="inventory",
+        severity=severity,
+        accounts=tuple(sorted({str(a) for a in accounts if a})),
+    )
+
+
+def build_posture_facts(
+    tables: dict[str, list[dict[str, Any]]], *, network_collected: bool
+) -> list[Fact]:
+    """QBR posture facts from account-stamped canonical tables (EC2/RDS/EKS/cache/network)."""
+    facts: list[Fact] = []
+    running = [r for r in tables.get("inventory.ec2_posture", []) if r.get("state") == "running"]
+    if running:
+        arm = sum(1 for r in running if r.get("architecture") == "arm64")
+        pct = (Decimal(arm) * 100 / Decimal(len(running))).quantize(Decimal("0.1"))
+        facts.append(
+            Fact(
+                id="inventory.graviton_share",
+                text=f"{pct}% of running EC2 instances run on Graviton (arm64).",
+                value=pct, unit="%", direction="none", source="inventory", severity="info",
+            )
+        )
+        v1 = [r for r in running if r.get("imds_v2_required") is False]
+        facts.append(
+            _count_fact(
+                "inventory.imdsv1_allowed",
+                f"{len(v1)} running EC2 instances still allow IMDSv1.",
+                len(v1), severity="act" if v1 else "info", accounts=[r["account_id"] for r in v1],
+            )
+        )
+        pub = [r for r in running if r.get("public_ip")]
+        facts.append(
+            _count_fact(
+                "inventory.public_ip_instances",
+                f"{len(pub)} running EC2 instances have a public IPv4 address.",
+                len(pub), severity="watch" if pub else "info", accounts=[r["account_id"] for r in pub],
+            )
+        )
+        azs = {r.get("az") for r in running if r.get("az")}
+        facts.append(
+            _count_fact("inventory.azs_in_use", f"Running instances use {len(azs)} Availability Zones.", len(azs))
+        )
+
+    rds = tables.get("inventory.rds", [])
+    if rds:
+        nofail = [
+            r for r in rds
+            if (r.get("kind") == "instance" and not r.get("cluster_id") and not r.get("multi_az"))
+            or (r.get("kind") == "cluster" and not r.get("multi_az"))
+        ]
+        facts.append(
+            _count_fact(
+                "inventory.rds_without_failover",
+                f"{len(nofail)} of {len(rds)} databases have no standby or second cluster member.",
+                len(nofail), severity="act" if nofail else "info", accounts=[r["account_id"] for r in nofail],
+            )
+        )
+        unenc = [r for r in rds if not r.get("encrypted")]
+        facts.append(
+            _count_fact(
+                "inventory.rds_unencrypted", f"{len(unenc)} databases are not encrypted at rest.",
+                len(unenc), severity="act" if unenc else "info", accounts=[r["account_id"] for r in unenc],
+            )
+        )
+        public = [r for r in rds if r.get("public")]
+        facts.append(
+            _count_fact(
+                "inventory.rds_public", f"{len(public)} databases are publicly accessible.",
+                len(public), severity="act" if public else "info", accounts=[r["account_id"] for r in public],
+            )
+        )
+
+    eks = tables.get("inventory.eks", [])
+    if eks:
+        versions = sorted({str(r.get("version") or "unknown") for r in eks})
+        facts.append(
+            _count_fact("inventory.eks_clusters", f"{len(eks)} EKS clusters run Kubernetes {', '.join(versions)}.", len(eks))
+        )
+        exposed = [r for r in eks if r.get("open_to_world")]
+        facts.append(
+            _count_fact(
+                "inventory.eks_open_endpoints",
+                f"{len(exposed)} EKS API endpoints are open to the whole internet.",
+                len(exposed), severity="act" if exposed else "info", accounts=[r["account_id"] for r in exposed],
+            )
+        )
+        nolog = [r for r in eks if not r.get("log_types_enabled")]
+        facts.append(
+            _count_fact(
+                "inventory.eks_logging_off", f"{len(nolog)} EKS clusters have no control-plane logging.",
+                len(nolog), severity="watch" if nolog else "info", accounts=[r["account_id"] for r in nolog],
+            )
+        )
+
+    cache = tables.get("inventory.cache", [])
+    if cache:
+        facts.append(_count_fact("inventory.cache_clusters", f"{len(cache)} ElastiCache clusters were found.", len(cache)))
+
+    if network_collected:
+        nat = tables.get("network.nat", [])
+        eip = tables.get("network.idle_eip", [])
+        lbs = tables.get("network.lb", [])
+        sgs = tables.get("network.open_sg", [])
+        facts.append(_count_fact("inventory.nat_gateways", f"{len(nat)} NAT gateways are running.", len(nat)))
+        facts.append(
+            _count_fact(
+                "inventory.idle_eips", f"{len(eip)} Elastic IPs are allocated but not attached.",
+                len(eip), severity="watch" if eip else "info", accounts=[r["account_id"] for r in eip],
+            )
+        )
+        facts.append(
+            _count_fact("inventory.internet_facing_lbs", f"{len(lbs)} load balancers are internet-facing.", len(lbs))
+        )
+        facts.append(
+            _count_fact(
+                "inventory.open_admin_sgs",
+                f"{len(sgs)} security groups open admin or database ports to the internet.",
+                len(sgs), severity="act" if sgs else "info", accounts=[r["account_id"] for r in sgs],
+            )
+        )
+    return facts
+
+
 def build_trusted_advisor_facts(
     *,
     items: Sequence[dict[str, Any]],
@@ -462,7 +595,15 @@ def build_security_facts(*, iam_rows: Sequence[Sequence[Any]]) -> list[Fact]:
     no_mfa = [
         str(r[0])
         for r in iam_rows
-        if len(r) > 1 and str(r[1]) in {"0", "false", "False", "—", "no"}
+        if len(r) > 1 and str(r[1]).lower() in {"0", "false", "no"}
+    ]
+    # "—" / "unknown" means the status could not be read, which is not the same as
+    # "MFA is off": report it separately instead of overstating the finding.
+    unknown_status = [
+        str(r[0])
+        for r in iam_rows
+        if (len(r) > 1 and str(r[1]).lower() in {"—", "unknown", ""})
+        or (len(r) > 2 and str(r[2]).lower() == "unknown")
     ]
     root_keys = [
         str(r[0])
@@ -486,6 +627,19 @@ def build_security_facts(*, iam_rows: Sequence[Sequence[Any]]) -> list[Fact]:
             accounts=tuple(no_mfa),
         )
     )
+    if unknown_status:
+        facts.append(
+            Fact(
+                id="security.root_status_unknown",
+                text=f"Root MFA or access-key status could not be read for {len(unknown_status)} accounts.",
+                value=Decimal(len(unknown_status)),
+                unit="count",
+                direction="none",
+                source="security",
+                severity="watch",
+                accounts=tuple(unknown_status),
+            )
+        )
     facts.append(
         Fact(
             id="security.accounts_with_root_keys",
@@ -692,6 +846,21 @@ def _fact_allowlist(facts: list[Fact]) -> set[str]:
     return {a for a in allowed if a not in {"", "-", "."}}
 
 
+def find_invented_numbers(
+    text: str,
+    facts: list[Fact],
+    *,
+    data_labels: Iterable[str] | None = None,
+) -> list[str]:
+    """Numeric tokens in ``text`` that no fact or resource label supports."""
+    allowed = _fact_allowlist(facts)
+    if data_labels:
+        allowed |= extract_label_numeric_tokens(data_labels)
+    found = extract_numeric_tokens(text)
+    found = {n for n in found if not re.fullmatch(r"20\d{2}", n)}
+    return sorted(found - allowed)
+
+
 def validate_insight_numbers(
     text: str,
     facts: list[Fact],
@@ -703,12 +872,7 @@ def validate_insight_numbers(
     Allows digits that appear in facts (including formatted money like $12.3K → 12.3)
     and digits inside resource labels (m5.large, EKS 1.34). Years 20xx are allowed.
     """
-    allowed = _fact_allowlist(facts)
-    if data_labels:
-        allowed |= extract_label_numeric_tokens(data_labels)
-    found = extract_numeric_tokens(text)
-    found = {n for n in found if not re.fullmatch(r"20\d{2}", n)}
-    if found <= allowed:
+    if not find_invented_numbers(text, facts, data_labels=data_labels):
         return True, text
     if facts:
         return False, facts[0].text

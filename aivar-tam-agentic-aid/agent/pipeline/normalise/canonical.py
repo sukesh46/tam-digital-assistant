@@ -25,6 +25,14 @@ def empty_tables() -> dict[str, list[dict[str, Any]]]:
         "support.cases": [],
         "inventory.ec2": [],
         "inventory.data": [],
+        "inventory.ec2_posture": [],
+        "inventory.rds": [],
+        "inventory.eks": [],
+        "inventory.cache": [],
+        "network.nat": [],
+        "network.idle_eip": [],
+        "network.lb": [],
+        "network.open_sg": [],
         "security.iam": [],
         "security.users": [],
         "trusted_advisor.items": [],
@@ -190,6 +198,21 @@ def build_canonical(
                     "detail": str(row[4]) if len(row) > 4 else "",
                 }
             )
+
+        inv_data = inventory.get("data") or {}
+        for key, table in (
+            ("ec2_posture", "inventory.ec2_posture"),
+            ("rds_posture", "inventory.rds"),
+            ("eks_posture", "inventory.eks"),
+            ("cache_posture", "inventory.cache"),
+            ("nat_rows", "network.nat"),
+            ("idle_eip_rows", "network.idle_eip"),
+            ("lb_rows", "network.lb"),
+            ("open_sg_rows", "network.open_sg"),
+        ):
+            for rec in inv_data.get(key) or []:
+                if isinstance(rec, dict):
+                    tables[table].append({**rec, "account_id": rec.get("account_id") or stamp})
 
     security = raw.get("security") or {}
     if security.get("status") == "ok":

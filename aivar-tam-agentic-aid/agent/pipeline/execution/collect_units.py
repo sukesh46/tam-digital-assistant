@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 import boto3
 
-from agent.pipeline.collectors.aws_calls import make_client
+from agent.pipeline.collectors.aws_calls import current_throttles, make_client
 from agent.pipeline.collectors.commitments import collect_commitments
 from agent.pipeline.collectors.cost_explorer import collect_cost
 from agent.pipeline.collectors.cost_opt_hub import collect_optimization
@@ -27,8 +27,10 @@ from agent.pipeline.execution.scheduler import (
     WorkResult,
     derive_unit_status,
     run_scheduler,
+    shared_global_semaphore,
 )
 from agent.pipeline.execution.types import Task, TaskResult
+from agent.pipeline.progress import Progress
 from agent.pipeline.session_factory import clear_cache, get_session_for
 from config.settings import load_settings
 
@@ -107,10 +109,14 @@ def _run_sources_concurrent(
         try:
             payload = source_fns[item.source]()
             status = str(payload.get("status") or "error")
-            # Map collector statuses into WorkResult; throttles stay for retry pass.
-            wr_status = "ok" if status == "ok" else (
-                "throttled" if status == "throttled" else "error"
-            )
+            # A failed source that hit exhausted-retry throttling gets one more try
+            # from the scheduler's final pass (the call stats record the throttle).
+            if status == "ok":
+                wr_status = "ok"
+            elif current_throttles() > 0:
+                wr_status = "throttled"
+            else:
+                wr_status = "error"
             return WorkResult(
                 task_id=item.task_id,
                 source=item.source,
@@ -144,6 +150,7 @@ def _run_sources_concurrent(
         service_limits=_service_limits(settings),
         deadline_seconds=float(settings.COLLECT_DEADLINE_SECONDS),
         retry_throttled=True,
+        global_semaphore=shared_global_semaphore(settings.COLLECT_GLOBAL_WORKERS),
     )
     out: dict[str, dict[str, Any]] = {}
     for wr in results:
@@ -155,9 +162,12 @@ def _run_sources_concurrent(
             "per_account": {},
         }
         if wr.status == "timed_out":
+            # Section statuses stay within the schema (ok/insufficient/denied/error);
+            # the flag keeps the distinction for diagnostics and the unit summary.
             payload = {
                 "status": "error",
-                "reason": wr.error or "timed out",
+                "timed_out": True,
+                "reason": "This source timed out during collection.",
                 "how_to_enable": "",
                 "data": {},
                 "per_account": {},
@@ -173,12 +183,22 @@ def collect_account(
     tam_id: str,
     start: date,
     end: date,
+    selected_ids: tuple[str, ...] = (),
+    org_account_ids: tuple[str, ...] | None = None,
+    external_id_param: str | None = None,
+    requested_by: str | None = None,
 ) -> TaskResult:
     """Per-member (Mode 2) or per-member inventory/security/TA/support (Mode 1)."""
     t0 = time.monotonic()
     settings = load_settings()
-    clear_cache()
-    session = get_session_for(account_id, tam_id)
+    clear_cache(account_id)
+    session = get_session_for(
+        account_id,
+        tam_id,
+        external_id_param=external_id_param,
+        requested_by=requested_by,
+    )
+    in_scope = list(selected_ids) or [account_id]
     session.client("sts", region_name=settings.AWS_REGION).get_caller_identity()
 
     def ce():
@@ -244,7 +264,10 @@ def collect_account(
                 session_factory=lambda _a: session,
                 account_ids=[account_id],
                 home_region=settings.AWS_REGION,
-                selected_accounts=[account_id],
+                selected_accounts=in_scope,
+                org_account_ids=None if org_account_ids is None else list(org_account_ids),
+                try_list_org_accounts=False,  # ListAccounts runs once per job, not per account
+                job_id=job_id,
             )
         ),
     }
@@ -258,8 +281,8 @@ def collect_account(
             classified = classify_arn_refs(
                 arn_refs,
                 scanned_account=account_id,
-                selected_accounts=[account_id],
-                org_account_ids=None,
+                selected_accounts=in_scope,
+                org_account_ids=None if org_account_ids is None else list(org_account_ids),
             )
             xa_data = dict(xa.get("data") or {})
             xa_data["refs"] = list(xa_data.get("refs") or []) + classified
@@ -296,12 +319,19 @@ def collect_payer(
     tam_id: str,
     start: date,
     end: date,
+    external_id_param: str | None = None,
+    requested_by: str | None = None,
 ) -> TaskResult:
     """Mode 1 payer-scoped CE / commitments / COH filtered to members."""
     t0 = time.monotonic()
     settings = load_settings()
-    clear_cache()
-    session = get_session_for(management_id, tam_id)
+    clear_cache(management_id)
+    session = get_session_for(
+        management_id,
+        tam_id,
+        external_id_param=external_id_param,
+        requested_by=requested_by,
+    )
     session.client("sts", region_name=settings.AWS_REGION).get_caller_identity()
 
     def ce():
@@ -352,6 +382,21 @@ def collect_payer(
     )
 
 
+def _report_account_progress(task: Task, job_id: str, result: TaskResult) -> None:
+    """Worker-side live progress: each finished member account is counted as it
+    completes (not in one batch after the whole collect). Payer tasks are not
+    members, so they are reflected in the sources instead."""
+    if task.kind != "collect_account" or not job_id:
+        return
+    try:
+        if not load_settings().JOBS_TABLE:
+            return
+        status = "failed" if result.status in {"error", "failed"} else result.status
+        Progress(job_id).account_done(task.account_id, status)
+    except Exception:  # noqa: BLE001 — progress must never fail a collect unit
+        log.warning("account progress not recorded account=%s", task.account_id)
+
+
 def run_task_unit(
     task: Task,
     *,
@@ -362,27 +407,36 @@ def run_task_unit(
 ) -> TaskResult:
     try:
         if task.kind == "collect_payer":
-            return collect_payer(
+            result = collect_payer(
                 task.account_id,
                 list(task.member_ids),
                 job_id=job_id,
                 tam_id=tam_id,
                 start=start,
                 end=end,
+                external_id_param=task.external_id_param,
+                requested_by=task.requested_by,
             )
-        return collect_account(
-            task.account_id,
-            job_id=job_id,
-            tam_id=tam_id,
-            start=start,
-            end=end,
-        )
+        else:
+            result = collect_account(
+                task.account_id,
+                job_id=job_id,
+                tam_id=tam_id,
+                start=start,
+                end=end,
+                selected_ids=task.selected_ids,
+                org_account_ids=task.org_account_ids,
+                external_id_param=task.external_id_param,
+                requested_by=task.requested_by,
+            )
     except Exception as exc:  # noqa: BLE001
         log.exception("collect unit failed kind=%s account=%s", task.kind, task.account_id)
-        return TaskResult(
+        result = TaskResult(
             task_id=f"{task.kind}:{task.account_id}",
             kind=task.kind,
             account_id=task.account_id,
             status="error",
             error=str(exc)[:200],
         )
+    _report_account_progress(task, job_id, result)
+    return result

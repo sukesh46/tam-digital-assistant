@@ -13,6 +13,19 @@ from agent.pipeline.collectors.base import Result, guarded
 
 log = logging.getLogger(__name__)
 
+# Only these mean "the trustedadvisor API is not usable here" and justify the
+# definitions-only Support fallback. Throttling, 5xx and everything else must
+# surface as errors instead of being masked by a weaker data source.
+_FALLBACK_CODES = frozenset(
+    {
+        "AccessDeniedException",
+        "AccessDenied",
+        "UnrecognizedClientException",
+        "SubscriptionRequiredException",
+        "UnknownOperationException",
+    }
+)
+
 TaFactory = Callable[[str], Any]
 SupportFactory = Callable[[str], Any]
 
@@ -60,6 +73,8 @@ def collect_trusted_advisor(
                 }
             except ClientError as exc:
                 code = ((exc.response or {}).get("Error") or {}).get("Code")
+                if code not in _FALLBACK_CODES:
+                    raise
                 log.info(
                     "trusted_advisor_primary_failed account=%s code=%s; falling back to support definitions",
                     aid,

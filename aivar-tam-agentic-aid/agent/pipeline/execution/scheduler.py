@@ -7,9 +7,11 @@ import math
 import threading
 import time
 from collections import defaultdict, deque
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
+
+from agent.pipeline.collectors import aws_calls
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +44,20 @@ class WorkResult:
 RunFn = Callable[[WorkItem], WorkResult]
 ClockFn = Callable[[], float]
 SleepFn = Callable[[float], None]
+
+
+_SHARED_LOCK = threading.Lock()
+_SHARED_GLOBAL: dict[int, threading.Semaphore] = {}
+
+
+def shared_global_semaphore(workers: int) -> threading.Semaphore:
+    """Process-wide global limit, so concurrent run_scheduler calls (one per
+    account in threads mode) share ONE cap instead of each getting their own."""
+    size = max(1, int(workers))
+    with _SHARED_LOCK:
+        if size not in _SHARED_GLOBAL:
+            _SHARED_GLOBAL[size] = threading.Semaphore(size)
+        return _SHARED_GLOBAL[size]
 
 
 def shard_tasks(items: list[Any], *, per_shard: int) -> list[list[Any]]:
@@ -109,6 +125,7 @@ def run_scheduler(
     retry_throttled: bool = True,
     clock: ClockFn | None = None,
     sleep: SleepFn | None = None,
+    global_semaphore: threading.Semaphore | None = None,
 ) -> list[WorkResult]:
     """Run work items under global / per-account / per-service semaphores.
 
@@ -120,7 +137,7 @@ def run_scheduler(
     started = clock()
     deadline_at = started + deadline_seconds
 
-    global_sem = threading.Semaphore(max(1, global_workers))
+    global_sem = global_semaphore or threading.Semaphore(max(1, global_workers))
     acct_sems: dict[str, threading.Semaphore] = {}
     svc_sems: dict[str, threading.Semaphore] = {
         k: threading.Semaphore(max(1, v)) for k, v in service_limits.items()
@@ -166,7 +183,15 @@ def run_scheduler(
                     duration_ms=0,
                     error="deadline exceeded",
                 )
-            result = run_fn(item)
+            stats, token = aws_calls.begin_call_stats()
+            try:
+                result = run_fn(item)
+            finally:
+                aws_calls.end_call_stats(token)
+            if not (result.calls or result.pages or result.throttles):
+                result.calls = stats.pages
+                result.pages = stats.pages
+                result.throttles = stats.throttles
             result.duration_ms = result.duration_ms or int((clock() - t0) * 1000)
             result.region = result.region if result.region is not None else item.region
             log.info(
@@ -203,7 +228,11 @@ def run_scheduler(
         if not batch:
             return
         workers = min(max(1, global_workers), len(batch))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        # Not a ``with`` block: leaving it would join threads that are still inside
+        # a hung AWS call and defeat the deadline. Threads cannot be killed, so we
+        # stop waiting, cancel anything not yet started and report timed_out.
+        pool = ThreadPoolExecutor(max_workers=workers)
+        try:
             futures: dict[Future[WorkResult], WorkItem] = {
                 pool.submit(_execute, item): item for item in batch
             }
@@ -211,7 +240,7 @@ def run_scheduler(
                 timeout = max(0.01, deadline_at - clock())
                 try:
                     result = fut.result(timeout=timeout)
-                except Exception as exc:  # noqa: BLE001 — TimeoutError etc.
+                except (Exception, CancelledError) as exc:  # noqa: BLE001 — TimeoutError etc.
                     result = WorkResult(
                         task_id=item.task_id,
                         source=item.source,
@@ -219,10 +248,12 @@ def run_scheduler(
                         region=item.region,
                         status="timed_out",
                         duration_ms=0,
-                        error=str(exc)[:200],
+                        error=(str(exc) or type(exc).__name__)[:200],
                     )
                 with results_lock:
                     results[item.task_id] = result
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     ordered = _round_robin(items)
     _run_batch(ordered)

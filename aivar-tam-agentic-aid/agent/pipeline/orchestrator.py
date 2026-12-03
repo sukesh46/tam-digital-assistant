@@ -65,6 +65,7 @@ def run(payload: dict[str, Any]) -> None:
             raise ValueError("at least one member account is required")
 
         progress.step("assume_roles").start()
+        progress.begin_accounts(len(member_ids))
         clear_cache()
         # Probe access for members (and management when Mode 1).
         probe_ids = list(member_ids)
@@ -78,6 +79,10 @@ def run(payload: dict[str, Any]) -> None:
                 requested_by=requested_by or None,
             )
             sess.client("sts", region_name=settings.AWS_REGION).get_caller_identity()
+
+        # ListAccounts is known only when the management role validated the org
+        # (Mode 1). None means "unknown", which classification reports honestly.
+        org_account_ids: list[str] | None = None
 
         # D16: live identity check before collection when Mode 1 is active.
         if mode == 1 and management_id:
@@ -93,7 +98,7 @@ def run(payload: dict[str, Any]) -> None:
                 requested_by=requested_by or None,
             )
             try:
-                validate_management_account(
+                validated = validate_management_account(
                     management_id=management_id,
                     member_ids=member_ids,
                     sts_client=mgmt_sess.client(
@@ -103,12 +108,19 @@ def run(payload: dict[str, Any]) -> None:
                         "organizations", region_name=settings.AWS_REGION
                     ),
                 )
+                org_account_ids = list(validated.get("org_account_ids") or []) or None
             except IdentityValidationError as exc:
                 progress.step("assume_roles").fail(str(exc)[:200])
                 raise
         progress.step("assume_roles").done(f"{len(probe_ids)} account(s)")
 
-        tasks = build_tasks(member_ids=member_ids, management_id=management_id)
+        tasks = build_tasks(
+            member_ids=member_ids,
+            management_id=management_id,
+            org_account_ids=org_account_ids,
+            external_id_param=external_id_param,
+            requested_by=requested_by or None,
+        )
         progress.step("collect_cost").start(
             f"{settings.EXECUTION_MODE}: {len(tasks)} task(s)"
         )
@@ -124,9 +136,15 @@ def run(payload: dict[str, Any]) -> None:
             r for r in results.values() if r.status in {"error", "failed", "timed_out"}
         ]
         partials = [r for r in results.values() if r.status == "partial"]
+        # Workers already counted their own accounts live; this is an idempotent
+        # safety net (e.g. a worker that died before reporting, threads timeouts).
         for r in results.values():
+            if r.kind != "collect_account":
+                continue
             try:
-                progress.account_done(r.account_id, r.status)
+                progress.account_done(
+                    r.account_id, "failed" if r.status in {"error", "failed"} else r.status
+                )
             except Exception:  # noqa: BLE001 — progress must not fail the job
                 log.exception("account_done failed for %s", r.account_id)
         detail = (

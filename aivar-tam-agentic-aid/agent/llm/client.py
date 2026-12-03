@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
+import ssl
 import urllib.error
 import urllib.request
 from typing import Any, Callable
 
 from agent.llm.config import LlmConfig, load_llm_config, require_gateway_configured
 from agent.llm.models import ModelRole, model_for_role
-from agent.llm.retry import should_retry, sleep_backoff
+from agent.llm.retry import parse_retry_after, should_retry, sleep_backoff
 from agent.llm.secrets import resolve_api_key
 from agent.llm.usage import Timer, log_usage
 from config.settings import Settings, load_settings
@@ -52,12 +54,19 @@ def _parse_retry_after(headers: Any) -> float | None:
         raw = headers.get("Retry-After") if headers else None
     except Exception:  # noqa: BLE001
         return None
-    if raw is None:
-        return None
-    try:
-        return float(raw)
-    except (TypeError, ValueError):
-        return None
+    return parse_retry_after(raw)
+
+
+_TRANSIENT_NETWORK_ERRORS = (TimeoutError, socket.timeout, ConnectionError)
+
+
+def _is_transient_network_error(exc: BaseException) -> bool:
+    """Retry timeouts and connection resets; not DNS or TLS-verification failures,
+    which will not heal within a few seconds and only waste the job's time."""
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, (ssl.SSLError, socket.gaierror)):
+        return False
+    return isinstance(reason, _TRANSIENT_NETWORK_ERRORS)
 
 
 def chat_completions(
@@ -146,16 +155,27 @@ def chat_completions(
                     attempt=attempt + 1,
                 )
                 raise last_err from exc
-            sleep_backoff(
-                attempt,
-                retry_after=_parse_retry_after(exc.headers),
-                sleep=sleeper,
-            )
-        except urllib.error.URLError as exc:
+            if attempt < cfg.max_attempts - 1:
+                sleep_backoff(
+                    attempt,
+                    retry_after=_parse_retry_after(exc.headers),
+                    sleep=sleeper,
+                )
+        except (urllib.error.URLError, *_TRANSIENT_NETWORK_ERRORS) as exc:
             last_err = RuntimeError(f"LLM request failed: {_scrub(exc, api_key)}")
-            if not should_retry(None, timed_out=True):
+            if not _is_transient_network_error(exc):
+                log_usage(
+                    role=role,
+                    model=model,
+                    prompt_version=cfg.prompt_version,
+                    job_id=job_id,
+                    latency_ms=timer.ms(),
+                    outcome="network_error",
+                    attempt=attempt + 1,
+                )
                 raise last_err from exc
-            sleep_backoff(attempt, sleep=sleeper)
+            if attempt < cfg.max_attempts - 1:
+                sleep_backoff(attempt, sleep=sleeper)
         except json.JSONDecodeError as exc:
             log_usage(
                 role=role,

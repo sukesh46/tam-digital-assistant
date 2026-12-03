@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 import boto3
+from botocore.exceptions import ClientError
 
 from config.settings import load_settings
 
@@ -112,21 +113,62 @@ class Progress:
         """Touch heartbeat_at without changing step state (SFN poll loop)."""
         self._flush(percent=self._current_percent())
 
-    def account_done(self, account_id: str, status: str) -> None:
-        """Atomic accounts_done += 1 and record per-account status (D12)."""
-        self._account_status[account_id] = status
+    def begin_accounts(self, total: int) -> None:
+        """Initialise the per-account counters (also repairs legacy job rows)."""
         self._table.update_item(
             Key={"job_id": self.job_id},
             UpdateExpression=(
-                "ADD accounts_done :one "
-                "SET heartbeat_at = :h, account_status = :as"
+                "SET accounts_total = :n, "
+                "accounts_done = if_not_exists(accounts_done, :zero), "
+                "account_status = if_not_exists(account_status, :empty)"
             ),
-            ExpressionAttributeValues={
-                ":one": 1,
-                ":h": self._now(),
-                ":as": dict(self._account_status),
-            },
+            ExpressionAttributeValues={":n": int(total), ":zero": 0, ":empty": {}},
         )
+
+    def account_done(self, account_id: str, status: str) -> None:
+        """Count one finished account: atomic, idempotent, never clobbers other accounts.
+
+        Workers in separate microVMs each call this for their own account, so the
+        per-account status is written at a nested path (not as a whole map) and the
+        counter only moves the first time an account reports.
+        """
+        self._account_status[account_id] = status
+        names = {"#a": account_id}
+        values = {":s": status, ":h": self._now(), ":one": 1}
+        update = "SET account_status.#a = :s, heartbeat_at = :h ADD accounts_done :one"
+        condition = "attribute_not_exists(account_status.#a)"
+
+        def _write() -> None:
+            self._table.update_item(
+                Key={"job_id": self.job_id},
+                UpdateExpression=update,
+                ConditionExpression=condition,
+                ExpressionAttributeNames=names,
+                ExpressionAttributeValues=values,
+            )
+
+        try:
+            _write()
+        except ClientError as exc:
+            code = (exc.response or {}).get("Error", {}).get("Code")
+            if code == "ConditionalCheckFailedException":
+                return  # this account was already counted
+            if code != "ValidationException":
+                raise
+            # Legacy row without the status map: create it, then retry once.
+            self._table.update_item(
+                Key={"job_id": self.job_id},
+                UpdateExpression=(
+                    "SET account_status = if_not_exists(account_status, :empty), "
+                    "accounts_done = if_not_exists(accounts_done, :zero)"
+                ),
+                ExpressionAttributeValues={":empty": {}, ":zero": 0},
+            )
+            try:
+                _write()
+            except ClientError as exc2:
+                if (exc2.response or {}).get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                    raise
 
     def event(self, level: str, msg: str) -> None:
         self._events.append({"t": self._now(), "level": level, "msg": msg[:300]})

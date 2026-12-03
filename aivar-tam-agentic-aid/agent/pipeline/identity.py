@@ -140,4 +140,7 @@ def validate_management_account(
         "ok": True,
         "master_account_id": master,
         "member_count": len(member_ids),
+        # Every account in the organisation (any status): the one ListAccounts per
+        # job, reused by cross-account classification instead of N per-account calls.
+        "org_account_ids": sorted(statuses),
     }

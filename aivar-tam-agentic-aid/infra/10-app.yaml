@@ -79,6 +79,12 @@ Parameters:
   CollectDeadlineSeconds:
     Type: Number
     Default: 600
+  RuntimeIdleTimeoutSeconds:
+    Type: Number
+    Default: 300
+    MinValue: 60
+    MaxValue: 28800
+    Description: AgentCore idleRuntimeSessionTimeout for the runtime (seconds).
   CollectSfnTaskTimeoutSeconds:
     Type: Number
     Default: 900
@@ -120,7 +126,7 @@ Parameters:
     Default: 12000
   LlmPromptVersion:
     Type: String
-    Default: "2026-12-04.1"
+    Default: "2026-12-05.1"
   DeckAuthoringMode:
     Type: String
     Default: snippets
@@ -231,10 +237,16 @@ Resources:
 
   # Phase 7: standing organisation/account registry (replaces per-TAM portfolios).
   RegistryTable:
+    # Standing, hand-curated data (not job data): survive a stack delete or replace
+    # and allow point-in-time restore. Delete the table deliberately if you mean to.
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       TableName: !Sub "${PrefixName}-registry"
       BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
         - AttributeName: pk
           AttributeType: S
@@ -565,7 +577,9 @@ Resources:
       NetworkConfiguration:
         NetworkMode: PUBLIC
       LifecycleConfiguration:
-        IdleRuntimeSessionTimeout: 1800
+        # Sessions with an open async task stay busy regardless; only finished or
+        # idle worker sessions are reclaimed after this (short = less idle billing).
+        IdleRuntimeSessionTimeout: !Ref RuntimeIdleTimeoutSeconds
         MaxLifetime: 28800
       EnvironmentVariables:
         AWS_REGION: !Ref AWS::Region
@@ -843,7 +857,11 @@ Resources:
                           "tam_id.$": "$.tam_id",
                           "period.$": "$.period",
                           "period_start.$": "$.period_start",
-                          "period_end.$": "$.period_end"
+                          "period_end.$": "$.period_end",
+                          "selected_ids.$": "$.selected_ids",
+                          "org_account_ids.$": "$.org_account_ids",
+                          "external_id_param.$": "$.external_id_param",
+                          "requested_by.$": "$.requested_by"
                         }
                       },
                       "TimeoutSeconds": ${TaskTimeout},

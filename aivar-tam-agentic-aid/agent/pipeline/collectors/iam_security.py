@@ -34,6 +34,7 @@ def collect_security(
     per_account: dict[str, str] = {}
     rows: list[list[str]] = []
     users: list[dict[str, Any]] = []
+    report_pending: list[str] = []
 
     for account_id in account_ids:
         def _run(aid: str = account_id) -> dict[str, Any]:
@@ -101,6 +102,7 @@ def collect_security(
                         root_keys = str(row.get("access_key_1_active") or "—")
 
             return {
+                "report_ready": bool(report_csv),
                 "row": [
                     aid,
                     root_mfa,
@@ -115,6 +117,9 @@ def collect_security(
         if result.status == "ok":
             per_account[account_id] = "ok"
             rows.append((result.data or {}).get("row") or [account_id])
+            if not (result.data or {}).get("report_ready", True):
+                # Deadline passed before AWS finished generating the report.
+                report_pending.append(account_id)
             users.extend((result.data or {}).get("users") or [])
         elif result.status == "insufficient":
             per_account[account_id] = "not_enabled"
@@ -129,6 +134,7 @@ def collect_security(
             data={
                 "rows": rows,
                 "users": users,
+                "report_pending_accounts": report_pending,
                 "per_account_status": per_account,
             },
             per_account=per_account,

@@ -43,7 +43,7 @@ export function KpiTile({
               cy="22"
               r={r}
               fill="none"
-              stroke={highlight ? '#2f4d7a' : '#e4e4e4'}
+              className={highlight ? 'stroke-navy-500' : 'stroke-hairline'}
               strokeWidth="4"
             />
             <circle
@@ -51,7 +51,7 @@ export function KpiTile({
               cy="22"
               r={r}
               fill="none"
-              stroke={highlight ? '#ffffff' : '#0f1f38'}
+              className={highlight ? 'stroke-white' : 'stroke-navy-900'}
               strokeWidth="4"
               strokeDasharray={c}
               strokeDashoffset={offset}

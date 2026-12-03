@@ -70,6 +70,54 @@ CACHE_CLUSTERS_RESULT = "CacheClusters"
 CACHE_CLUSTERS_TOKEN_OUT = "Marker"
 CACHE_CLUSTERS_TOKEN_IN = "Marker"
 
+# ---- Posture fields (QBR Tier B): read from the SAME describe responses ------
+EC2_POSTURE_PATHS = (
+    f"{EC2_INSTANCES_RESULT}.[].Instances.[].Architecture",
+    f"{EC2_INSTANCES_RESULT}.[].Instances.[].MetadataOptions.HttpTokens",
+    f"{EC2_INSTANCES_RESULT}.[].Instances.[].PublicIpAddress",
+    f"{EC2_INSTANCES_RESULT}.[].Instances.[].Placement.AvailabilityZone",
+    f"{EC2_INSTANCES_RESULT}.[].Instances.[].InstanceType",
+    f"{EC2_INSTANCES_RESULT}.[].Instances.[].State.Name",
+)
+RDS_INSTANCE_POSTURE_PATHS = tuple(
+    f"{RDS_INSTANCES_RESULT}.[].{f}"
+    for f in (
+        "DBInstanceIdentifier", "Engine", "EngineVersion", "MultiAZ",
+        "BackupRetentionPeriod", "StorageEncrypted", "PubliclyAccessible",
+        "DBClusterIdentifier",
+    )
+)
+RDS_CLUSTER_POSTURE_PATHS = tuple(
+    f"{RDS_CLUSTERS_RESULT}.[].{f}"
+    for f in (
+        "DBClusterIdentifier", "Engine", "EngineVersion", "MultiAZ",
+        "BackupRetentionPeriod", "StorageEncrypted", "DBClusterMembers",
+    )
+)
+EKS_DESCRIBE_RESULT = "cluster"
+EKS_POSTURE_PATHS = (
+    "cluster.version",
+    "cluster.resourcesVpcConfig.endpointPublicAccess",
+    "cluster.resourcesVpcConfig.publicAccessCidrs",
+    "cluster.logging.clusterLogging.[].enabled",
+    "cluster.logging.clusterLogging.[].types",
+    "cluster.upgradePolicy.supportType",
+)
+CACHE_POSTURE_PATHS = tuple(
+    f"{CACHE_CLUSTERS_RESULT}.[].{f}"
+    for f in (
+        "CacheClusterId", "Engine", "EngineVersion", "ReplicationGroupId",
+        "PreferredAvailabilityZone", "CacheNodeType",
+    )
+)
+EC2_NAT_RESULT = "NatGateways"
+EC2_NAT_TOKEN_OUT = "NextToken"
+EC2_NAT_TOKEN_IN = "NextToken"
+EC2_ADDRESSES_RESULT = "Addresses"
+ELBV2_LB_RESULT = "LoadBalancers"
+ELBV2_LB_TOKEN_OUT = "NextMarker"
+ELBV2_LB_TOKEN_IN = "Marker"
+
 # ---- Cross-account / network (Phase 4) ---------------------------------------
 EC2_PEERING_RESULT = "VpcPeeringConnections"
 EC2_PEERING_TOKEN_OUT = "NextToken"
@@ -98,6 +146,15 @@ RAM_PRINCIPALS_TOKEN_IN = "nextToken"
 ORGS_ACCOUNTS_RESULT = "Accounts"
 ORGS_ACCOUNTS_TOKEN_OUT = "NextToken"
 ORGS_ACCOUNTS_TOKEN_IN = "NextToken"
+
+EC2_SG_OPEN_PATHS = (
+    f"{EC2_SG_RESULT}.[].GroupId",
+    f"{EC2_SG_RESULT}.[].IpPermissions.[].IpProtocol",
+    f"{EC2_SG_RESULT}.[].IpPermissions.[].FromPort",
+    f"{EC2_SG_RESULT}.[].IpPermissions.[].ToPort",
+    f"{EC2_SG_RESULT}.[].IpPermissions.[].IpRanges.[].CidrIp",
+    f"{EC2_SG_RESULT}.[].IpPermissions.[].Ipv6Ranges.[].CidrIpv6",
+)
 
 
 CONTRACTS: tuple[ApiCallContract, ...] = (
@@ -173,7 +230,7 @@ CONTRACTS: tuple[ApiCallContract, ...] = (
         service="ec2",
         operation="DescribeInstances",
         request_params=frozenset({"NextToken", "MaxResults"}),
-        response_paths=(EC2_INSTANCES_RESULT, EC2_INSTANCES_TOKEN_OUT),
+        response_paths=(EC2_INSTANCES_RESULT, EC2_INSTANCES_TOKEN_OUT, *EC2_POSTURE_PATHS),
         token_in=EC2_INSTANCES_TOKEN_IN,
         token_out=EC2_INSTANCES_TOKEN_OUT,
         result_key=EC2_INSTANCES_RESULT,
@@ -183,7 +240,7 @@ CONTRACTS: tuple[ApiCallContract, ...] = (
         service="rds",
         operation="DescribeDBInstances",
         request_params=frozenset({"Marker", "MaxRecords"}),
-        response_paths=(RDS_INSTANCES_RESULT, RDS_INSTANCES_TOKEN_OUT),
+        response_paths=(RDS_INSTANCES_RESULT, RDS_INSTANCES_TOKEN_OUT, *RDS_INSTANCE_POSTURE_PATHS),
         token_in=RDS_INSTANCES_TOKEN_IN,
         token_out=RDS_INSTANCES_TOKEN_OUT,
         result_key=RDS_INSTANCES_RESULT,
@@ -193,7 +250,7 @@ CONTRACTS: tuple[ApiCallContract, ...] = (
         service="rds",
         operation="DescribeDBClusters",
         request_params=frozenset({"Marker", "MaxRecords"}),
-        response_paths=(RDS_CLUSTERS_RESULT, RDS_CLUSTERS_TOKEN_OUT),
+        response_paths=(RDS_CLUSTERS_RESULT, RDS_CLUSTERS_TOKEN_OUT, *RDS_CLUSTER_POSTURE_PATHS),
         token_in=RDS_CLUSTERS_TOKEN_IN,
         token_out=RDS_CLUSTERS_TOKEN_OUT,
         result_key=RDS_CLUSTERS_RESULT,
@@ -213,10 +270,67 @@ CONTRACTS: tuple[ApiCallContract, ...] = (
         service="elasticache",
         operation="DescribeCacheClusters",
         request_params=frozenset({"Marker", "MaxRecords"}),
-        response_paths=(CACHE_CLUSTERS_RESULT, CACHE_CLUSTERS_TOKEN_OUT),
+        response_paths=(CACHE_CLUSTERS_RESULT, CACHE_CLUSTERS_TOKEN_OUT, *CACHE_POSTURE_PATHS),
         token_in=CACHE_CLUSTERS_TOKEN_IN,
         token_out=CACHE_CLUSTERS_TOKEN_OUT,
         result_key=CACHE_CLUSTERS_RESULT,
+    ),
+    ApiCallContract(
+        id="eks.describe_cluster",
+        service="eks",
+        operation="DescribeCluster",
+        request_params=frozenset({"name"}),
+        response_paths=(EKS_DESCRIBE_RESULT, *EKS_POSTURE_PATHS),
+        token_in=None,
+        token_out=None,
+        result_key=EKS_DESCRIBE_RESULT,
+    ),
+    ApiCallContract(
+        id="ec2.describe_nat_gateways",
+        service="ec2",
+        operation="DescribeNatGateways",
+        request_params=frozenset({"NextToken", "MaxResults"}),
+        response_paths=(
+            EC2_NAT_RESULT,
+            f"{EC2_NAT_RESULT}.[].NatGatewayId",
+            f"{EC2_NAT_RESULT}.[].State",
+            f"{EC2_NAT_RESULT}.[].VpcId",
+            EC2_NAT_TOKEN_OUT,
+        ),
+        token_in=EC2_NAT_TOKEN_IN,
+        token_out=EC2_NAT_TOKEN_OUT,
+        result_key=EC2_NAT_RESULT,
+    ),
+    ApiCallContract(
+        id="ec2.describe_addresses",
+        service="ec2",
+        operation="DescribeAddresses",
+        request_params=frozenset(),
+        response_paths=(
+            EC2_ADDRESSES_RESULT,
+            f"{EC2_ADDRESSES_RESULT}.[].AllocationId",
+            f"{EC2_ADDRESSES_RESULT}.[].AssociationId",
+            f"{EC2_ADDRESSES_RESULT}.[].PublicIp",
+        ),
+        token_in=None,
+        token_out=None,
+        result_key=EC2_ADDRESSES_RESULT,
+    ),
+    ApiCallContract(
+        id="elbv2.describe_load_balancers",
+        service="elbv2",
+        operation="DescribeLoadBalancers",
+        request_params=frozenset({"Marker", "PageSize"}),
+        response_paths=(
+            ELBV2_LB_RESULT,
+            f"{ELBV2_LB_RESULT}.[].LoadBalancerArn",
+            f"{ELBV2_LB_RESULT}.[].Scheme",
+            f"{ELBV2_LB_RESULT}.[].Type",
+            ELBV2_LB_TOKEN_OUT,
+        ),
+        token_in=ELBV2_LB_TOKEN_IN,
+        token_out=ELBV2_LB_TOKEN_OUT,
+        result_key=ELBV2_LB_RESULT,
     ),
     ApiCallContract(
         id="support.describe_cases",
@@ -330,6 +444,7 @@ CONTRACTS: tuple[ApiCallContract, ...] = (
             EC2_SG_RESULT,
             f"{EC2_SG_RESULT}.[].IpPermissions.[].UserIdGroupPairs.[].UserId",
             EC2_SG_TOKEN_OUT,
+            *EC2_SG_OPEN_PATHS,
         ),
         token_in=EC2_SG_TOKEN_IN,
         token_out=EC2_SG_TOKEN_OUT,

@@ -8,8 +8,7 @@ export function isoMonthStart(year: number, month: number): string {
   return `${year}-${pad(month)}-01`
 }
 
-export function lastQuarter(): { start: string; end: string } {
-  const now = new Date()
+export function lastQuarter(now: Date = new Date()): { start: string; end: string } {
   const y = now.getUTCFullYear()
   const m = now.getUTCMonth() + 1 // 1-12
   const q = Math.floor((m - 1) / 3) // 0-3 current quarter index
@@ -29,30 +28,37 @@ export function lastQuarter(): { start: string; end: string } {
   }
 }
 
+const MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/
+const ISO_DATE_RE = /^(\d{4})-(0[1-9]|1[0-2])-\d{2}$/
+
+/** `YYYY-MM` for a month input, or '' when the stored date is empty/invalid. */
 export function monthInputValue(isoDate: string): string {
-  return isoDate.slice(0, 7)
+  return ISO_DATE_RE.test(isoDate) ? isoDate.slice(0, 7) : ''
 }
 
-export function monthInputToStart(value: string): string {
-  if (!/^\d{4}-\d{2}$/.test(value)) throw new Error('Invalid month')
-  return `${value}-01`
+/** First day of the chosen month, or null when the input is cleared/invalid. */
+export function monthInputToStart(value: string): string | null {
+  return MONTH_RE.test(value) ? `${value}-01` : null
 }
 
-/** Exclusive end = first day of the month after the selected end month. */
-export function monthInputToExclusiveEnd(value: string): string {
-  if (!/^\d{4}-\d{2}$/.test(value)) throw new Error('Invalid month')
-  const [ys, ms] = value.split('-')
-  let y = Number(ys)
-  let m = Number(ms) + 1
-  if (m > 12) {
-    m = 1
-    y += 1
-  }
-  return isoMonthStart(y, m)
+/** Exclusive end = first day of the month after the selected end month; null if invalid. */
+export function monthInputToExclusiveEnd(value: string): string | null {
+  const m = MONTH_RE.exec(value)
+  if (!m) return null
+  const y = Number(m[1])
+  const mo = Number(m[2])
+  return mo === 12 ? isoMonthStart(y + 1, 1) : isoMonthStart(y, mo + 1)
 }
 
+/** Month input value (the last included month) for an exclusive end date. */
 export function exclusiveEndToMonthInput(isoEnd: string): string {
-  const d = new Date(`${isoEnd}T00:00:00Z`)
-  d.setUTCMonth(d.getUTCMonth() - 1)
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}`
+  const m = ISO_DATE_RE.exec(isoEnd)
+  if (!m) return ''
+  const y = Number(m[1])
+  const mo = Number(m[2])
+  return mo === 1 ? `${y - 1}-12` : `${y}-${pad(mo - 1)}`
+}
+
+export function isValidPeriod(start: string, end: string): boolean {
+  return ISO_DATE_RE.test(start) && ISO_DATE_RE.test(end) && start < end
 }

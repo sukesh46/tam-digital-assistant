@@ -26,6 +26,14 @@ class AccountAliaser:
     def resolve(self, alias: str) -> str:
         return self._alias_to_id.get(alias, alias)
 
+    def restore(self, text: str) -> str:
+        """Swap model-visible aliases (A01…) back to real ids, on whole tokens only."""
+        return re.sub(
+            r"(?<![A-Za-z0-9])A\d{2,}(?![A-Za-z0-9])",
+            lambda m: self._alias_to_id.get(m.group(0), m.group(0)),
+            text or "",
+        )
+
     def rewrite_text(self, text: str) -> str:
         def repl(m: re.Match[str]) -> str:
             return self.alias(m.group(0))
@@ -47,6 +55,12 @@ def _alias_obj(obj: Any, aliaser: AccountAliaser) -> Any:
         return [_alias_obj(v, aliaser) for v in obj]
     if isinstance(obj, str):
         return aliaser.rewrite_text(scrub_secrets(obj))
+    if isinstance(obj, (int, float)) and not isinstance(obj, bool):
+        # A legitimate 12-digit count (bytes, ids as numbers) must not leak or crash:
+        # emit it as an aliased string like any other 12-digit token.
+        rendered = json.dumps(obj)
+        if _ACCOUNT_RE.search(rendered):
+            return aliaser.rewrite_text(rendered)
     return obj
 
 
@@ -55,17 +69,26 @@ def _harvest_account_ids(slide_data: dict[str, Any]) -> list[str]:
     return sorted(set(_ACCOUNT_RE.findall(blob)))
 
 
+def collect_account_ids(
+    slide_data: dict[str, Any], account_ids: list[str] | None = None
+) -> list[str]:
+    """Every account id the model could see; one list so aliasing is reversible."""
+    meta = slide_data.get("meta") or {}
+    ids = list(account_ids or meta.get("accounts") or [])
+    return sorted(set(str(a) for a in ids) | set(_harvest_account_ids(slide_data)))
+
+
 def build_digest(
     slide_data: dict[str, Any],
     *,
     max_chars: int,
     account_ids: list[str] | None = None,
+    aliaser: AccountAliaser | None = None,
 ) -> dict[str, Any]:
     """Per-section status, facts, small aggregates, profile — size-bounded."""
     meta = slide_data.get("meta") or {}
-    ids = list(account_ids or meta.get("accounts") or [])
-    ids = sorted(set(str(a) for a in ids) | set(_harvest_account_ids(slide_data)))
-    aliaser = AccountAliaser(ids)
+    ids = collect_account_ids(slide_data, account_ids)
+    aliaser = aliaser or AccountAliaser(ids)
     sections: dict[str, Any] = {}
     for key, block in slide_data.items():
         if key in {"meta", "_canonical"} or not isinstance(block, dict):

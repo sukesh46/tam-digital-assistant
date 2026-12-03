@@ -8,6 +8,7 @@ MEMBER MODE (CROSS_ACCOUNT_MODE=external_id): read ExternalId from SSM by parame
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from typing import Any
 
@@ -27,9 +28,18 @@ _REFRESH_MARGIN_SECONDS = 300
 _SESSION_DURATION = 3600
 
 
-def clear_cache() -> None:
-    _cache.clear()
-    _external_id_cache.clear()
+_lock = threading.RLock()
+
+
+def clear_cache(account_id: str | None = None) -> None:
+    """Drop cached sessions. With ``account_id`` only that account is invalidated,
+    so concurrent collect units in threads mode do not wipe each other's sessions."""
+    with _lock:
+        if account_id is None:
+            _cache.clear()
+            _external_id_cache.clear()
+        else:
+            _cache.pop(account_id, None)
 
 
 def _assume(
@@ -71,7 +81,8 @@ def lookup_external_id(
     """Read ExternalId from SSM by parameter *name*. Never log the value."""
     if not param_name:
         raise RuntimeError("external_id_param is empty")
-    cached = _external_id_cache.get(param_name)
+    with _lock:
+        cached = _external_id_cache.get(param_name)
     if cached:
         return cached
     client = ssm_client or boto3.client("ssm", region_name=region)
@@ -80,7 +91,8 @@ def lookup_external_id(
     value = str((resp.get("Parameter") or {}).get("Value") or "")
     if not value:
         raise RuntimeError(f"SSM parameter {param_name!r} is empty")
-    _external_id_cache[param_name] = value
+    with _lock:
+        _external_id_cache[param_name] = value
     return value
 
 
@@ -94,7 +106,8 @@ def get_session_for(
     """ONE place that decides how we get credentials for an account."""
     settings = load_settings()
     now = time.time()
-    hit = _cache.get(account_id)
+    with _lock:
+        hit = _cache.get(account_id)
     # Valid while now < expires_at - margin
     if hit and now < (hit[1] - _REFRESH_MARGIN_SECONDS):
         return hit[0]
@@ -118,5 +131,6 @@ def get_session_for(
         role_arn, session_name, external_id=external_id, region=settings.AWS_REGION
     )
 
-    _cache[account_id] = (sess, now + _SESSION_DURATION)
+    with _lock:
+        _cache[account_id] = (sess, now + _SESSION_DURATION)
     return sess

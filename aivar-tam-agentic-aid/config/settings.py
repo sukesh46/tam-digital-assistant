@@ -278,7 +278,7 @@ def load_settings() -> Settings:
             "LLM_DIGEST_MAX_CHARS",
             os.getenv("LLM_DIGEST_MAX_CHARS", "12000"),
         ),
-        LLM_PROMPT_VERSION=os.getenv("LLM_PROMPT_VERSION", "2026-12-04.1"),
+        LLM_PROMPT_VERSION=os.getenv("LLM_PROMPT_VERSION", "2026-12-05.1"),
         DECK_AUTHORING_MODE=authoring_mode,
     )
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from decimal import Decimal
 from typing import Any
 from urllib.parse import unquote
 
@@ -26,6 +27,13 @@ log = logging.getLogger(__name__)
 log.setLevel(logging.INFO)
 
 
+def _json_default(value: Any) -> Any:
+    """DynamoDB returns numbers as Decimal; emit real JSON numbers (not strings)."""
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    return str(value)
+
+
 def _resp(
     status: int,
     body: dict[str, Any] | str,
@@ -38,7 +46,7 @@ def _resp(
     if isinstance(body, str):
         payload = body
     else:
-        payload = json.dumps(body, default=str)
+        payload = json.dumps(body, default=_json_default)
     return {
         "statusCode": status,
         "headers": out_headers,
@@ -85,6 +93,23 @@ def _customers_from_registry(registry: dict[str, Any]) -> list[CustomerRef]:
     return out
 
 
+def _etag_matches(header: str, etag: str) -> bool:
+    """If-None-Match: a list of (possibly weak) validators, or ``*``."""
+    value = (header or "").strip()
+    if not value:
+        return False
+    if value == "*":
+        return True
+    wanted = etag.strip('"')
+    for part in value.split(","):
+        tag = part.strip()
+        if tag.startswith("W/"):
+            tag = tag[2:]
+        if tag.strip('"') == wanted:
+            return True
+    return False
+
+
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     settings = load_settings()
     method = _method(event)
@@ -110,30 +135,41 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if method == "GET" and path.rstrip("/").endswith("/registry"):
         try:
             store = load_registry_store()
+            # The ETag is the registry version: a cheap single-item read decides
+            # whether the (scanning) list call is needed at all.
+            version, _ = store.get_version()
+            etag = f"\"{version}\""
+            if _etag_matches(hdrs.get("if-none-match", ""), etag):
+                return _resp(304, "", headers={"ETag": etag})
             body = store.list_registry()
         except PermissionError as exc:
             return _resp(403, {"error": str(exc), "code": "registry_access_denied"})
-        etag = f"\"{body.get('version', 0)}\""
-        inm = hdrs.get("if-none-match", "").strip()
-        if inm and inm == etag:
-            return _resp(304, "", headers={"ETag": etag})
-        return _resp(200, body, headers={"ETag": etag})
+        return _resp(200, body, headers={"ETag": f"\"{body.get('version', 0)}\""})
 
-    caller = get_caller(event)
+    # Only job creation and the legacy /portfolio need the account catalogue. Job
+    # polling (every 2s per open tab) and downloads only need who is asking, so they
+    # must not scan the registry or query portfolios on every request.
+    needs_catalogue = (method == "POST" and path.rstrip("/").endswith("/jobs")) or (
+        method == "GET" and path.rstrip("/").endswith("/portfolio")
+    )
     registry_body: dict[str, Any] | None = None
-    try:
-        store = load_registry_store()
-        registry_body = store.list_registry()
-        if registry_body.get("organisations"):
-            caller = Caller(
-                tam_id=caller.tam_id,
-                customers=_customers_from_registry(registry_body),
-            )
-    except PermissionError as exc:
-        log.error("registry load failed: %s", exc)
-        if path.rstrip("/").endswith("/portfolio"):
-            return _resp(403, {"error": str(exc), "code": "registry_access_denied"})
-        # Jobs still need a caller; fall through to portfolio-only if present.
+    if not needs_catalogue:
+        caller = Caller(tam_id=settings.DEFAULT_TAM_ID, customers=[])
+    else:
+        caller = get_caller(event)
+        try:
+            store = load_registry_store()
+            registry_body = store.list_registry()
+            if registry_body.get("organisations"):
+                caller = Caller(
+                    tam_id=caller.tam_id,
+                    customers=_customers_from_registry(registry_body),
+                )
+        except PermissionError as exc:
+            log.error("registry load failed: %s", exc)
+            if path.rstrip("/").endswith("/portfolio"):
+                return _resp(403, {"error": str(exc), "code": "registry_access_denied"})
+            # Jobs still need a caller; fall through to portfolio-only if present.
 
     if method == "GET" and path.rstrip("/").endswith("/portfolio"):
         if registry_body is not None:

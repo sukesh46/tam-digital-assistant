@@ -1,14 +1,16 @@
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query'
 import { Download, FileSpreadsheet } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { getDownloadUrl, getJob } from '../api/client'
 import { SOURCE_LABELS, SOURCE_ORDER, type Job } from '../api/types'
 import { Heatmap } from '../components/Heatmap'
 import { KpiTile } from '../components/KpiTile'
+import { SourceDoughnut } from '../components/SourceDoughnut'
 import { StatusChip } from '../components/StatusChip'
 import { fileNameFromKey } from '../lib/format'
 import { loadPastJobs } from '../lib/localJobs'
+import { sourcesProgress } from '../lib/progress'
 
 type DlState = 'idle' | 'preparing' | 'ready' | 'expired'
 
@@ -16,6 +18,8 @@ function sectionTone(status: string) {
   switch (status) {
     case 'ok':
       return { tone: 'green' as const, label: 'Collected' }
+    case 'partial':
+      return { tone: 'amber' as const, label: 'Partial' }
     case 'insufficient':
       return { tone: 'amber' as const, label: 'Limited data' }
     case 'denied':
@@ -44,7 +48,8 @@ export function ResultsPage() {
     queryFn: ({ signal }) => getJob(jobId!, signal),
   })
 
-  const past = useMemo(() => loadPastJobs(), [jobId, jobQuery.dataUpdatedAt])
+  // Past runs are written by New Review / Live Run before this page mounts.
+  const [past] = useState(loadPastJobs)
   const pastQueries = useQueries({
     queries: past.slice(0, 8).map((p) => ({
       queryKey: ['job', p.job_id],
@@ -115,7 +120,7 @@ export function ResultsPage() {
   const slides = String(result.slide_count ?? '—')
   const sources = job.sources || {}
   const sourceKeys = Object.keys(sources)
-  const collected = sourceKeys.filter((k) => sources[k]?.status === 'ok').length
+  const { ok: collected, total: sourceTotal } = sourcesProgress(job)
   const insuffCount =
     result.insufficient_sections?.length ??
     sourceKeys.filter((k) => sources[k]?.status === 'insufficient').length
@@ -149,7 +154,7 @@ export function ResultsPage() {
 
       {limited || job.mode_reason ? (
         <div
-          className="rounded-[14px] border border-chip-amber bg-[#FFF6E5] px-4 py-3 text-sm text-ink"
+          className="rounded-[14px] border border-chip-amber bg-chip-amber-bg px-4 py-3 text-sm text-ink"
           role="status"
         >
           {limited
@@ -165,8 +170,8 @@ export function ResultsPage() {
         <KpiTile label="Slides" value={slides} />
         <KpiTile
           label="Sources collected"
-          value={`${collected}/7`}
-          ring={collected / 7}
+          value={`${collected}/${sourceTotal}`}
+          ring={collected / sourceTotal}
         />
         <KpiTile label="Insufficient sections" value={String(insuffCount)} />
         <KpiTile label="Build mode" value={buildMode} />
@@ -239,82 +244,7 @@ export function ResultsPage() {
         </ul>
       </section>
 
-      <section className="rounded-[14px] border border-dashed border-hairline bg-tile-bg p-6 text-center">
-        <p className="text-sm font-semibold text-ink">Preview coming later</p>
-        <p className="mt-1 text-xs text-muted">
-          In-browser slide preview is not available in v1.
-        </p>
-      </section>
-
       <PastRuns past={past} pastQueries={pastQueries} />
-    </div>
-  )
-}
-
-function SourceDoughnut({
-  sources,
-}: {
-  sources: Job['sources']
-}) {
-  const counts = { ok: 0, insufficient: 0, error: 0, other: 0 }
-  for (const s of Object.values(sources || {})) {
-    const st = String(s.status || '')
-    if (st === 'ok') counts.ok += 1
-    else if (st === 'insufficient') counts.insufficient += 1
-    else if (st === 'error' || st === 'denied') counts.error += 1
-    else counts.other += 1
-  }
-  const total = Math.max(1, counts.ok + counts.insufficient + counts.error + counts.other)
-  const parts = [
-    { n: counts.ok, color: '#1e8a3e', label: 'ok' },
-    { n: counts.insufficient, color: '#d98e04', label: 'limited' },
-    { n: counts.error, color: '#c0392b', label: 'error' },
-    { n: counts.other, color: '#bcc9ee', label: 'other' },
-  ]
-  let angle = 0
-  const slices = parts
-    .filter((p) => p.n > 0)
-    .map((p) => {
-      const sweep = (p.n / total) * 360
-      const start = angle
-      angle += sweep
-      return { ...p, start, sweep }
-    })
-  return (
-    <div className="flex items-center gap-4 rounded-[14px] border border-hairline p-4">
-      <svg width="96" height="96" viewBox="0 0 42 42" aria-hidden>
-        {slices.map((s) => {
-          const r = 15.915
-          const circ = 2 * Math.PI * r
-          const dash = (s.n / total) * circ
-          const gap = circ - dash
-          const rot = (s.start / 360) * circ
-          return (
-            <circle
-              key={s.label}
-              cx="21"
-              cy="21"
-              r={r}
-              fill="transparent"
-              stroke={s.color}
-              strokeWidth="6"
-              strokeDasharray={`${dash} ${gap}`}
-              strokeDashoffset={-rot}
-            />
-          )
-        })}
-      </svg>
-      <ul className="space-y-1 text-xs">
-        {parts.map((p) => (
-          <li key={p.label} className="flex items-center gap-2">
-            <span
-              className="h-2 w-2 rounded-full"
-              style={{ background: p.color }}
-            />
-            {p.label}: {p.n}
-          </li>
-        ))}
-      </ul>
     </div>
   )
 }

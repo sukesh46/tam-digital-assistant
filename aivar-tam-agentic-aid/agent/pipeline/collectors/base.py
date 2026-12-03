@@ -9,6 +9,7 @@ from typing import Any, Callable, Literal
 from botocore.exceptions import ClientError, BotoCoreError
 
 from agent.pipeline.collectors import reasons
+from agent.pipeline.collectors.aws_calls import is_throttle_code, record_throttle
 
 log = logging.getLogger(__name__)
 
@@ -106,6 +107,8 @@ def guarded(
             duration_ms=int((time.monotonic() - started) * 1000),
         )
     except ClientError as exc:
+        if is_throttle_code(((exc.response or {}).get("Error") or {}).get("Code")):
+            record_throttle()  # retries exhausted: lets the scheduler retry the source once
         status, reason, how = classify_client_error(exc, source_key=source_key)
         log.info(
             "collector_error source=%s status=%s code=%s",

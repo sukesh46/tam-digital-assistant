@@ -1,8 +1,24 @@
 const KEY = 'aivar-tam-requested-by'
 
+const MAX_LENGTH = 60
+
+/** Strip control characters, collapse whitespace, trim and cap the length. */
+export function sanitiseRequestedBy(name: string): string {
+  return (
+    name
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, MAX_LENGTH)
+      .trim()
+  )
+}
+
+/** Empty until the user sets a name; nothing is stored by default. */
 export function getRequestedBy(): string {
   try {
-    return localStorage.getItem(KEY) || ''
+    return sanitiseRequestedBy(localStorage.getItem(KEY) || '')
   } catch {
     return ''
   }
@@ -10,7 +26,7 @@ export function getRequestedBy(): string {
 
 export function setRequestedBy(name: string): void {
   try {
-    localStorage.setItem(KEY, name.slice(0, 60))
+    localStorage.setItem(KEY, sanitiseRequestedBy(name))
   } catch {
     /* ignore */
   }

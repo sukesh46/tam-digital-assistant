@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import boto3
 
 from agent.pipeline.normalise.collation import merge_envelopes_in_memory
 from config.settings import load_settings
+
+log = logging.getLogger(__name__)
 
 
 def _get_json(bucket: str, key: str, region: str) -> dict[str, Any]:
@@ -42,19 +45,29 @@ def merge_envelopes(
     if management_id:
         try:
             payer = load_envelope(job_id, "payer")
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            log.warning("payer envelope not loaded job=%s err=%s", job_id, type(exc).__name__)
             payer = None
 
     members: list[dict[str, Any]] = []
     for aid in member_ids:
         try:
             members.append(load_envelope(job_id, aid))
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            # Never silent: the member is kept (as an explicit per-account error in
+            # the merged sources) and the failure class is logged without payloads.
+            log.warning(
+                "member envelope not loaded job=%s account=%s err=%s",
+                job_id,
+                aid,
+                type(exc).__name__,
+            )
             members.append(
                 {
                     "kind": "collect_account",
                     "account_id": aid,
                     "sources": {},
+                    "load_error": type(exc).__name__,
                 }
             )
 

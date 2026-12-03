@@ -1,34 +1,57 @@
 import type { RegistryOrganisation, RegistryResponse } from './registryTypes'
 
-const STORAGE_KEY = 'aivar-tam-registry-last-seen-version'
+const STORAGE_KEY = 'aivar-tam-registry-seen'
 
-export function getLastSeenVersion(): number {
+/** What the user had seen the last time they left New Review. */
+export interface SeenSnapshot {
+  version: number
+  ids: string[]
+}
+
+export function loadSeen(): SeenSnapshot | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    return raw ? Number(raw) || 0 : 0
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<SeenSnapshot>
+    if (!parsed || !Array.isArray(parsed.ids)) return null
+    return {
+      version: Number(parsed.version) || 0,
+      ids: parsed.ids.map(String),
+    }
   } catch {
-    return 0
+    return null
   }
 }
 
-export function setLastSeenVersion(version: number): void {
+export function saveSeen(registry: RegistryResponse): void {
   try {
-    localStorage.setItem(STORAGE_KEY, String(version))
+    const ids = registry.organisations.flatMap((o) =>
+      o.accounts.map((a) => a.account_id),
+    )
+    const snap: SeenSnapshot = { version: registry.version, ids }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(snap))
   } catch {
     /* ignore */
   }
 }
 
+/**
+ * Accounts present in the registry but not in the user's last seen snapshot.
+ * Without a snapshot (first visit) nothing is marked: there is no baseline.
+ */
 export function newAccountIds(
   registry: RegistryResponse,
-  lastSeenVersion: number,
+  seen: SeenSnapshot | null,
 ): Set<string> {
-  if (!lastSeenVersion || registry.version <= lastSeenVersion) {
-    return new Set()
+  if (!seen) return new Set()
+  const known = new Set(seen.ids)
+  const fresh = new Set<string>()
+  for (const org of registry.organisations) {
+    for (const a of org.accounts) {
+      if (!known.has(a.account_id)) fresh.add(a.account_id)
+    }
   }
-  // Without a prior snapshot we cannot know which accounts are new; mark none
-  // until the user has opened the page once (version stored).
-  return new Set()
+  return fresh
 }
 
 /** Compare two registry payloads; return account IDs present only in `next`. */

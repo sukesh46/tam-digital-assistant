@@ -16,7 +16,7 @@ from botocore.exceptions import ClientError
 
 from agent.pipeline.collectors import contracts as C
 from agent.pipeline.collectors import reasons
-from agent.pipeline.collectors.aws_calls import make_client, paginate
+from agent.pipeline.collectors.aws_calls import make_client, paginate, submit_with_context
 from agent.pipeline.collectors.base import Result, guarded
 from agent.pipeline.collectors.regions import enabled_regions
 from agent.pipeline.xref.classify import classify_reference
@@ -423,6 +423,7 @@ def collect_cross_account(
     max_workers: int = 6,
     region_concurrency: int | None = None,
     try_list_org_accounts: bool = True,
+    job_id: str = "_",
 ) -> Result:
     """Per-account network + RAM xref collection."""
     settings = load_settings()
@@ -463,7 +464,7 @@ def collect_cross_account(
                     local_org = None
 
             region_names = enabled_regions(session, home_region=home_region)
-            evidence_prefix = f"jobs/_/raw/{account_id}/cross_account"
+            evidence_prefix = f"jobs/{job_id}/raw/{account_id}/cross_account"
             refs: list[dict[str, Any]] = []
             truncated = False
 
@@ -486,7 +487,7 @@ def collect_cross_account(
             with ThreadPoolExecutor(
                 max_workers=min(region_workers, max(1, len(region_names)))
             ) as pool:
-                futs = [pool.submit(_region_work, r) for r in region_names]
+                futs = [submit_with_context(pool, _region_work, r) for r in region_names]
                 for fut in as_completed(futs):
                     r, t = fut.result()
                     refs.extend(r)
@@ -530,7 +531,7 @@ def collect_cross_account(
         return account_id, "error", [], False, "unavailable"
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futs = [pool.submit(_for_account, a) for a in account_ids]
+        futs = [submit_with_context(pool, _for_account, a) for a in account_ids]
         for fut in as_completed(futs):
             aid, status, refs, trunc, org_st = fut.result()
             per_account[aid] = status

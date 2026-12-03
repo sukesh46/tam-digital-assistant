@@ -21,6 +21,14 @@ export type SourceStatus = 'ok' | 'insufficient' | 'denied' | 'error' | 'partial
 
 export type ReportType = 'sbr' | 'qbr'
 
+export type AccountRunStatus =
+  | 'queued'
+  | 'running'
+  | 'ok'
+  | 'partial'
+  | 'failed'
+  | 'timed_out'
+
 export interface HealthResponse {
   ok: boolean
   status?: string
@@ -95,7 +103,11 @@ export interface Job {
   mode?: number | string
   mode_reason?: string
   management_id?: string
-  accounts_done?: Record<string, string> | number
+  /** Integer count (numbers may arrive as strings). Legacy jobs sent an id map. */
+  accounts_done?: number | string | Record<string, string>
+  accounts_total?: number | string
+  /** Per-account state keyed by account id. */
+  account_status?: Record<string, AccountRunStatus | string>
 }
 
 export interface CreateJobBody {
@@ -142,6 +154,7 @@ export const SOURCE_LABELS: Record<string, string> = {
 /** Payer-scoped in Mode 1; greyed in the form when management is empty. */
 export const PAYER_SOURCES = new Set(['cost', 'commitments', 'optimization'])
 
+/** Shared source ordering and denominator: all eight source keys. */
 export const SOURCE_ORDER = [
   'cost',
   'commitments',
@@ -150,6 +163,7 @@ export const SOURCE_ORDER = [
   'support',
   'inventory',
   'security',
+  'cross_account',
 ] as const
 
 export const DEFAULT_STEPS: JobStep[] = [

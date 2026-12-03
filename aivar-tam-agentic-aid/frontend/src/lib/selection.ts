@@ -13,18 +13,43 @@ export function toggleAccount(
   return [...selected, accountId]
 }
 
+/** Select every account in an organisation up to the cap; reports what the cap skipped. */
+export function selectAllInOrgCapped(
+  selected: string[],
+  org: RegistryOrganisation,
+  maxAccounts: number,
+): { next: string[]; added: number; skipped: number } {
+  const set = new Set(selected)
+  let added = 0
+  let skipped = 0
+  for (const { account_id } of org.accounts) {
+    if (set.has(account_id)) continue
+    if (set.size >= maxAccounts) {
+      skipped += 1
+    } else {
+      set.add(account_id)
+      added += 1
+    }
+  }
+  return { next: [...set], added, skipped }
+}
+
+/** User-facing note when the cap limited "Select all"; '' when nothing was skipped. */
+export function selectAllCapMessage(r: {
+  added: number
+  skipped: number
+  maxAccounts: number
+}): string {
+  if (r.skipped === 0) return ''
+  return `Only ${r.added} of ${r.added + r.skipped} accounts were added; the limit is ${r.maxAccounts} accounts per review.`
+}
+
 export function selectAllInOrg(
   selected: string[],
   org: RegistryOrganisation,
   maxAccounts: number,
 ): string[] {
-  const ids = org.accounts.map((a) => a.account_id)
-  const set = new Set(selected)
-  for (const id of ids) {
-    if (set.size >= maxAccounts) break
-    set.add(id)
-  }
-  return [...set]
+  return selectAllInOrgCapped(selected, org, maxAccounts).next
 }
 
 export function clearOrgSelection(

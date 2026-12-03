@@ -1,4 +1,4 @@
-import type { RegistryOrganisation } from './registryTypes'
+import type { RegistryAccount, RegistryOrganisation } from './registryTypes'
 
 export interface RegistryFilters {
   query: string
@@ -16,44 +16,66 @@ export function filterOrganisations(
   filters: RegistryFilters,
 ): RegistryOrganisation[] {
   const q = filters.query.trim().toLowerCase()
-  return organisations
-    .filter((org) => {
-      if (filters.orgIds.length && !filters.orgIds.includes(org.org_id)) {
+  const accountFilters = filters.statuses.length > 0 || filters.environments.length > 0
+  const result: RegistryOrganisation[] = []
+  for (const org of organisations) {
+    if (filters.orgIds.length && !filters.orgIds.includes(org.org_id)) continue
+    const accounts = org.accounts.filter((acct) => {
+      if (
+        filters.statuses.length &&
+        !filters.statuses.includes(accountStatus(acct))
+      ) {
         return false
       }
-      return true
-    })
-    .map((org) => {
-      const accounts = org.accounts.filter((acct) => {
-        if (
-          filters.statuses.length &&
-          !filters.statuses.includes(String(acct.status || 'verified'))
-        ) {
-          return false
-        }
-        if (
-          filters.environments.length &&
-          !filters.environments.includes(String(acct.environment || ''))
-        ) {
-          return false
-        }
-        if (!q) return true
-        const hay = `${acct.name} ${acct.account_id} ${org.display_name}`.toLowerCase()
-        return hay.includes(q)
-      })
-      // Keep org if name matches even with zero account hits, when searching orgs.
-      if (q && accounts.length === 0) {
-        if (org.display_name.toLowerCase().includes(q) || org.org_id.toLowerCase().includes(q)) {
-          return { ...org, accounts: org.accounts }
-        }
-        return { ...org, accounts: [] }
+      if (
+        filters.environments.length &&
+        !filters.environments.includes(String(acct.environment || ''))
+      ) {
+        return false
       }
-      return { ...org, accounts }
+      if (!q) return true
+      const hay =
+        `${acct.name} ${acct.account_id} ${org.display_name} ${org.org_id}`.toLowerCase()
+      return hay.includes(q)
     })
-    .filter((org) => {
-      if (q) return org.accounts.length > 0 || org.display_name.toLowerCase().includes(q)
-      return true
-    })
+    // Status/environment filters always apply to accounts. An organisation
+    // with no surviving accounts stays visible only when nothing narrows the
+    // accounts (so empty organisations can still be found by name).
+    const keepEmpty =
+      !accountFilters &&
+      (!q ||
+        org.display_name.toLowerCase().includes(q) ||
+        org.org_id.toLowerCase().includes(q))
+    if (accounts.length > 0 || keepEmpty) result.push({ ...org, accounts })
+  }
+  return result
+}
+
+export function accountStatus(acct: RegistryAccount): string {
+  return String(acct.status || 'unknown')
+}
+
+export interface FilterOptions {
+  orgs: { org_id: string; display_name: string }[]
+  statuses: string[]
+  environments: string[]
+}
+
+/** Distinct filter choices present in the data (sorted, stable). */
+export function filterOptions(organisations: RegistryOrganisation[]): FilterOptions {
+  const statuses = new Set<string>()
+  const environments = new Set<string>()
+  for (const org of organisations) {
+    for (const a of org.accounts) {
+      statuses.add(accountStatus(a))
+      if (a.environment) environments.add(String(a.environment))
+    }
+  }
+  return {
+    orgs: organisations.map((o) => ({ org_id: o.org_id, display_name: o.display_name })),
+    statuses: [...statuses].sort(),
+    environments: [...environments].sort(),
+  }
 }
 
 export function countVisibleAccounts(orgs: RegistryOrganisation[]): number {

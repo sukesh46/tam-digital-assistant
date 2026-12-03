@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { getJob } from '../api/client'
-import { DEFAULT_STEPS, type Job } from '../api/types'
+import { DEFAULT_STEPS } from '../api/types'
 import { ActivityFeed } from '../components/ActivityFeed'
 import { KpiTile } from '../components/KpiTile'
 import { ProgressBar } from '../components/ProgressBar'
@@ -10,18 +10,12 @@ import { StatusChip } from '../components/StatusChip'
 import { Stepper } from '../components/Stepper'
 import { formatElapsed } from '../lib/format'
 import {
+  accountRunChip,
   friendlyStageDetail,
   friendlyStageTitle,
 } from '../lib/labels'
 import { updatePastJobStatus } from '../lib/localJobs'
-
-function sourcesDone(job: Job | undefined): string {
-  const sources = job?.sources || {}
-  const keys = Object.keys(sources)
-  if (!keys.length) return '0/7'
-  const ok = keys.filter((k) => sources[k]?.status === 'ok').length
-  return `${ok}/7`
-}
+import { accountProgress, sourcesProgress } from '../lib/progress'
 
 function isTerminal(status: string | undefined): boolean {
   return status === 'succeeded' || status === 'failed'
@@ -29,17 +23,21 @@ function isTerminal(status: string | undefined): boolean {
 
 export function LiveRunPage() {
   const { jobId } = useParams()
+  // Keyed so per-run clock state resets when the job changes.
+  return <LiveRun key={jobId ?? ''} jobId={jobId} />
+}
+
+function LiveRun({ jobId }: { jobId: string | undefined }) {
   const navigate = useNavigate()
   const [hidden, setHidden] = useState(document.hidden)
-  const [now, setNow] = useState(() => Date.now())
+  const [startedAt] = useState(() => Date.now())
+  const [now, setNow] = useState(startedAt)
 
   useEffect(() => {
     const onVis = () => setHidden(document.hidden)
     document.addEventListener('visibilitychange', onVis)
     return () => document.removeEventListener('visibilitychange', onVis)
   }, [])
-
-  const startedAt = useMemo(() => Date.now(), [jobId])
 
   const query = useQuery({
     queryKey: ['job', jobId],
@@ -81,18 +79,15 @@ export function LiveRunPage() {
     return () => window.clearTimeout(t)
   }, [job?.status, jobId, navigate])
 
-  const elapsedMs = useMemo(() => {
-    const startMs = job?.created_at
-      ? new Date(job.created_at).getTime()
-      : startedAt
-    if (terminal) {
-      const endMs = job?.heartbeat_at
-        ? new Date(job.heartbeat_at).getTime()
-        : startMs
-      return Math.max(0, endMs - startMs)
-    }
-    return Math.max(0, now - startMs)
-  }, [job?.created_at, job?.heartbeat_at, terminal, now, startedAt])
+  const startMs = job?.created_at ? new Date(job.created_at).getTime() : startedAt
+  const endMs = terminal
+    ? job?.heartbeat_at
+      ? new Date(job.heartbeat_at).getTime()
+      : startMs
+    : now
+  const elapsedMs = Math.max(0, endMs - startMs)
+  const accounts = accountProgress(job)
+  const sources = sourcesProgress(job)
 
   if (!jobId) {
     return (
@@ -155,7 +150,7 @@ export function LiveRunPage() {
 
       {job?.status === 'stalled' ? (
         <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-chip-amber bg-[#FFF6E5] px-4 py-3"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-chip-amber bg-chip-amber-bg px-4 py-3"
           role="alert"
         >
           <p className="text-sm text-ink">
@@ -180,33 +175,15 @@ export function LiveRunPage() {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <KpiTile
           label="Accounts done"
-          value={(() => {
-            const total = job?.account_ids?.length || 0
-            const doneMap = job?.accounts_done
-            const done =
-              typeof doneMap === 'object' && doneMap
-                ? Object.keys(doneMap).length
-                : typeof doneMap === 'number'
-                  ? doneMap
-                  : 0
-            return `${done}/${total || '—'}`
-          })()}
-          ring={(() => {
-            const total = job?.account_ids?.length || 0
-            if (!total) return 0
-            const doneMap = job?.accounts_done
-            const done =
-              typeof doneMap === 'object' && doneMap
-                ? Object.keys(doneMap).length
-                : 0
-            return done / total
-          })()}
+          value={`${accounts.done}/${accounts.total || '—'}`}
+          ring={accounts.total ? accounts.done / accounts.total : 0}
           highlight={!terminal}
         />
-        <KpiTile label="Sources ok" value={sourcesDone(job)} ring={(() => {
-          const [ok, total] = sourcesDone(job).split('/').map(Number)
-          return total ? (ok || 0) / total : 0
-        })()} />
+        <KpiTile
+          label="Sources ok"
+          value={`${sources.ok}/${sources.total}`}
+          ring={sources.total ? sources.ok / sources.total : 0}
+        />
         <KpiTile label="Elapsed" value={formatElapsed(elapsedMs)} />
         <KpiTile label="Stage" value={stageTitle} hint={stageDetail} highlight />
       </div>
@@ -262,22 +239,22 @@ export function LiveRunPage() {
         </section>
       </div>
 
-      {job?.accounts_done && typeof job.accounts_done === 'object' ? (
+      {accounts.rows.length ? (
         <section>
           <h3 className="mb-3 text-sm font-semibold text-ink">Per-account progress</h3>
           <ul className="max-h-48 overflow-auto rounded-[14px] border border-hairline">
-            {Object.entries(job.accounts_done).map(([id, st]) => (
-              <li
-                key={id}
-                className="flex items-center justify-between border-t border-hairline px-3 py-2 first:border-t-0"
-              >
-                <span className="font-mono text-xs">{id}</span>
-                <StatusChip
-                  label={String(st)}
-                  tone={st === 'ok' ? 'green' : st === 'failed' ? 'red' : 'amber'}
-                />
-              </li>
-            ))}
+            {accounts.rows.map(({ id, status }) => {
+              const chip = accountRunChip(status)
+              return (
+                <li
+                  key={id}
+                  className="flex items-center justify-between border-t border-hairline px-3 py-2 first:border-t-0"
+                >
+                  <span className="font-mono text-xs">{id}</span>
+                  <StatusChip label={chip.label} tone={chip.tone} />
+                </li>
+              )
+            })}
           </ul>
         </section>
       ) : null}

@@ -192,6 +192,30 @@ def test_trusted_advisor_fallback_marks_definitions_only() -> None:
     assert result.data["items"][0]["account_id"] == "111122223333"
 
 
+def test_trusted_advisor_throttle_is_not_masked_by_definitions_fallback() -> None:
+    class ThrottledTA:
+        def list_recommendations(self, **_kwargs):  # noqa: ANN003
+            raise ClientError(
+                {"Error": {"Code": "ThrottlingException", "Message": "slow down"}},
+                "ListRecommendations",
+            )
+
+        def can_paginate(self, _op: str) -> bool:
+            return False
+
+    class FakeSupport:
+        def describe_trusted_advisor_checks(self, **_kwargs):  # noqa: ANN003
+            raise AssertionError("fallback must not run for a throttled primary call")
+
+    result = collect_trusted_advisor(
+        ta_client_factory=lambda _a: ThrottledTA(),
+        support_client_factory=lambda _a: FakeSupport(),
+        account_ids=["111122223333"],
+    )
+    assert result.status == "error"
+    assert result.per_account == {"111122223333": "error"}
+
+
 def test_iam_credential_report_backoff_and_all_users() -> None:
     sleeps: list[float] = []
 
@@ -242,6 +266,35 @@ def test_iam_credential_report_backoff_and_all_users() -> None:
     assert "<root_account>" in users
     assert users["alice"]["mfa_active"] == "false"
     assert len(result.data["rows"]) == 1  # no [:12] truncation of empty extras
+
+
+def test_iam_report_timeout_is_flagged_not_reported_as_known() -> None:
+    class StuckIAM:
+        def generate_credential_report(self):
+            return {"State": "STARTED"}
+
+        def get_account_summary(self):
+            return {"SummaryMap": {"AccountMFAEnabled": 1, "Users": 2}}
+
+        def get_account_password_policy(self):
+            return {"PasswordPolicy": {}}
+
+        def get_credential_report(self):
+            raise ClientError(
+                {"Error": {"Code": "ReportInProgress", "Message": "wait"}},
+                "GetCredentialReport",
+            )
+
+    result = collect_security(
+        client_factory=lambda _a: StuckIAM(),
+        account_ids=["111122223333"],
+        sleep_fn=lambda _s: None,
+        deadline_seconds=1,
+    )
+    assert result.data is not None
+    # Root access-key status is genuinely unknown and the account says why.
+    assert result.data["rows"][0][2] == "unknown"
+    assert result.data["report_pending_accounts"] == ["111122223333"]
 
 
 def test_collectors_have_no_silent_twelve_cap() -> None:

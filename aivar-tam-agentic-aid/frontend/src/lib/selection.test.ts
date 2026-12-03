@@ -4,7 +4,9 @@ import {
   clearOrgSelection,
   countSelectedOrgs,
   pruneRemovedAccounts,
+  selectAllCapMessage,
   selectAllInOrg,
+  selectAllInOrgCapped,
   toggleAccount,
 } from './selection'
 
@@ -47,5 +49,31 @@ describe('selection', () => {
       org('b', ['444455556666']),
     ]
     expect(countSelectedOrgs(['111122223333', '444455556666'], orgs)).toBe(2)
+  })
+
+  it('reports how many accounts the cap skipped', () => {
+    const o = org('acme', ['1', '2', '3', '4'])
+    const r = selectAllInOrgCapped(['9'], o, 3)
+    expect(r.next).toEqual(['9', '1', '2'])
+    expect(r.skipped).toBe(2)
+    expect(selectAllInOrgCapped([], o, 10).skipped).toBe(0)
+  })
+
+  it('does not count already selected accounts as skipped', () => {
+    const o = org('acme', ['1', '2'])
+    expect(selectAllInOrgCapped(['1', '2'], o, 2).skipped).toBe(0)
+  })
+
+  it('prunes everything when the registry becomes empty', () => {
+    const { next, removed } = pruneRemovedAccounts(['1', '2'], [])
+    expect(next).toEqual([])
+    expect(removed).toEqual(['1', '2'])
+  })
+
+  it('explains when the cap limited select all', () => {
+    expect(selectAllCapMessage({ added: 2, skipped: 1, maxAccounts: 2 })).toBe(
+      'Only 2 of 3 accounts were added; the limit is 2 accounts per review.',
+    )
+    expect(selectAllCapMessage({ added: 3, skipped: 0, maxAccounts: 60 })).toBe('')
   })
 })

@@ -25,6 +25,14 @@ _TABLE_SORT: dict[str, tuple[str, ...]] = {
     "support.cases": ("account_id", "case_id"),
     "inventory.ec2": ("account_id", "region", "instance_id"),
     "inventory.data": ("account_id", "region", "service", "resource_id"),
+    "inventory.ec2_posture": ("account_id", "region", "instance_id"),
+    "inventory.rds": ("account_id", "region", "resource_id"),
+    "inventory.eks": ("account_id", "region", "name"),
+    "inventory.cache": ("account_id", "region", "cluster_id"),
+    "network.nat": ("account_id", "region", "nat_id"),
+    "network.idle_eip": ("account_id", "region", "allocation_id"),
+    "network.lb": ("account_id", "region", "lb_name"),
+    "network.open_sg": ("account_id", "region", "sg_id"),
     "security.iam": ("account_id",),
     "security.users": ("account_id", "user"),
     "trusted_advisor.items": ("account_id", "name", "status"),
@@ -113,20 +121,9 @@ def _merge_series_sum(
         series_maps.append(
             {str(k): [float(x or 0) for x in (v or [])] for k, v in (block.get("series") or {}).items()}
         )
-    cats = sorted(cats) if path[-1] != "monthly" else cats  # keep chrono order for monthly
-    # Re-build chronological: use first-seen order from parts
-    if path[-1] == "monthly" or (path and path[-1].endswith("raw")):
-        cats = []
-        seen = set()
-        for data in parts_data:
-            node = data
-            for key in path:
-                node = (node or {}).get(key) if isinstance(node, dict) else None
-            for c in (node or {}).get("categories") or []:
-                cs = str(c)
-                if cs not in seen:
-                    seen.add(cs)
-                    cats.append(cs)
+    # Categories are YYYY-MM months: always chronological so the result does not
+    # depend on the order members were merged in (order independence).
+    cats = sorted(cats)
 
     all_keys: set[str] = set()
     for sm in series_maps:
@@ -186,6 +183,24 @@ def merge_cost_parts(parts: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _part_account(part: dict[str, Any], index: int, account_ids: list[str] | None) -> str | None:
+    """Which account produced this part.
+
+    Order of trust: the explicit ``_account_id`` stamped by the caller, then a
+    single-key ``per_account`` map, and only then position (positions are
+    unreliable once failed members have been filtered out).
+    """
+    stamped = part.get("_account_id")
+    if stamped:
+        return str(stamped)
+    pa = part.get("per_account") or {}
+    if len(pa) == 1:
+        return str(next(iter(pa)))
+    if account_ids and index < len(account_ids):
+        return str(account_ids[index])
+    return None
+
+
 def merge_ratio_commitments(
     parts: list[dict[str, Any]],
     *,
@@ -207,7 +222,7 @@ def merge_ratio_commitments(
         data = dict(ok[0].get("data") or {})
         data["aggregated"] = True
         data["per_account_series"] = {
-            (account_ids[0] if account_ids else "unknown"): {
+            (_part_account(ok[0], 0, account_ids) or "unknown"): {
                 "categories": list(data.get("categories") or []),
                 "series": dict(data.get("series") or {}),
             }
@@ -224,15 +239,7 @@ def merge_ratio_commitments(
     per_series: dict[str, Any] = {}
     aids = list(account_ids or [])
     for i, p in enumerate(ok):
-        # Prefer per_account map keys; else positional account_ids; else index.
-        aid = None
-        pa = p.get("per_account") or {}
-        if len(pa) == 1:
-            aid = next(iter(pa))
-        elif i < len(aids):
-            aid = aids[i]
-        else:
-            aid = f"account-{i}"
+        aid = _part_account(p, i, aids) or f"account-{i}"
         d = p.get("data") or {}
         per_series[str(aid)] = {
             "categories": list(d.get("categories") or []),
@@ -280,6 +287,10 @@ def merge_list_field_parts(
         data["definitions_only"] = True
     if any((p.get("data") or {}).get("truncated") for p in ok):
         data["truncated"] = True
+    # Boolean "was this collected" flags: true if any account collected it.
+    for flag in ("posture_collected", "network_collected"):
+        if any((p.get("data") or {}).get(flag) for p in ok):
+            data[flag] = True
     data["per_account_status"] = per_account
     # Optimization: prefer recommendations list; recompute total
     if "recommendations" in list_keys:
@@ -334,7 +345,7 @@ def merge_source_parts(
     if not parts:
         return _empty_source()
     if len(parts) == 1 and key != "commitments":
-        return parts[0]
+        return {k: v for k, v in parts[0].items() if k != "_account_id"}
     if key == "cost":
         return merge_cost_parts(parts)
     if key == "commitments":
@@ -356,7 +367,20 @@ def merge_source_parts(
         return out
     if key == "inventory":
         return merge_list_field_parts(
-            parts, list_keys=("ec2_rows", "data_rows", "arn_refs")
+            parts,
+            list_keys=(
+                "ec2_rows",
+                "data_rows",
+                "arn_refs",
+                "ec2_posture",
+                "rds_posture",
+                "eks_posture",
+                "cache_posture",
+                "nat_rows",
+                "idle_eip_rows",
+                "lb_rows",
+                "open_sg_rows",
+            ),
         )
     if key == "support":
         return merge_list_field_parts(parts, list_keys=("cases",))
@@ -378,6 +402,30 @@ def merge_source_parts(
     }
 
 
+def _member_part(member: dict[str, Any], key: str) -> dict[str, Any]:
+    """Source output for one member, stamped with its account.
+
+    A member that produced nothing for this source is recorded as an explicit
+    ``error`` for that account, so the deck can say "N of M accounts could not
+    be read" instead of silently omitting it.
+    """
+    aid = str(member.get("account_id") or "")
+    part = (member.get("sources") or {}).get(key)
+    if part:
+        return {**part, "_account_id": aid}
+    reason = "No collector output for this account."
+    if member.get("load_error"):
+        reason = "Collector output could not be loaded for this account."
+    return {
+        "status": "error",
+        "reason": reason,
+        "how_to_enable": "",
+        "data": {},
+        "per_account": {aid: "error"} if aid else {},
+        "_account_id": aid,
+    }
+
+
 def merge_envelopes_in_memory(
     *,
     members: list[dict[str, Any]],
@@ -391,10 +439,10 @@ def merge_envelopes_in_memory(
             if key in payer["sources"]:
                 raw[key] = payer["sources"][key]
         for key in MODE1_MEMBER_SOURCES:
-            parts = [m.get("sources", {}).get(key) for m in members]
+            parts = [_member_part(m, key) for m in members]
             raw[key] = merge_source_parts(key, parts, account_ids=member_ids)
     else:
         for key in MODE2_MEMBER_SOURCES:
-            parts = [m.get("sources", {}).get(key) for m in members]
+            parts = [_member_part(m, key) for m in members]
             raw[key] = merge_source_parts(key, parts, account_ids=member_ids)
     return raw

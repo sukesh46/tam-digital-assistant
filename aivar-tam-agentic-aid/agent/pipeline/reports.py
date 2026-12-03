@@ -146,6 +146,13 @@ def _qbr_section_specs():
     )
 
 
+def _qbr_form(form: str, title: str, slide_data: dict[str, Any]) -> str:
+    """Posture slides are per-account tables whenever inventory was collected."""
+    if title in QBR_TABLE_SLIDES and (slide_data.get("inventory") or {}).get("status") == "ok":
+        return "table"
+    return form
+
+
 def _qbr_plan(slide_data: dict[str, Any]):
     from agent.pipeline.build import plan as plan_mod
     from agent.pipeline.build.plan import SectionPlan
@@ -155,7 +162,7 @@ def _qbr_plan(slide_data: dict[str, Any]):
         slides = tuple(
             plan_mod.PlannedSlide(
                 title=title,
-                form=plan_mod._form_for(slide_data, spec, title),
+                form=_qbr_form(plan_mod._form_for(slide_data, spec, title), title, slide_data),
                 kind=plan_mod._slide_kind(spec.key, title),
             )
             for title in spec.slides
@@ -177,33 +184,71 @@ _PLAN_BUILDERS: dict[str, Callable[[dict[str, Any]], Any]] = {
 }
 
 
+_TEXT_TITLES = frozenset({"Cover", "Agenda", "Thank you", "How to read this deck"})
+_TABLE_ONLY_MARKERS = (
+    "posture", "rds and aurora", "elasticache", "eks clusters", "network findings",
+    "inventory", "recent cases", "flagged", "iam", "appendix", "cross-account", "data coverage",
+    "spend by account",
+)
+_CHART_OK_MARKERS = ("monthly spend", "by service", "commitments", "by category", "by severity")
+# Overflow tables: appendix slide -> the main slide whose rows they continue.
+_APPENDIX_OF = {
+    "Appendix: full inventory": "EC2 inventory",
+    "Appendix: optimization": "Optimization opportunity",
+    "Appendix: support cases": "Recent cases",
+    "Appendix: cross-account references": "Cross-account references",
+}
+# Slides whose content is a per-account table in the QBR (forced when data exists).
+QBR_TABLE_SLIDES = frozenset(
+    {"EC2 posture", "RDS and Aurora", "ElastiCache", "EKS clusters", "Network findings"}
+)
+
+
+def allowed_visuals_for(title: str) -> list[str]:
+    """What the model may choose for a planned slide (``text`` is always safe)."""
+    low = title.lower()
+    if low.startswith("section:") or title in _TEXT_TITLES:
+        return ["text"]
+    if "kpi" in low:
+        return ["kpi", "text"]
+    if any(m in low for m in _CHART_OK_MARKERS):
+        return ["chart", "table", "text"]
+    if any(m in low for m in _TABLE_ONLY_MARKERS):
+        return ["table", "text"]
+    return ["chart", "table", "kpi", "text"]
+
+
+def _slug(title: str) -> str:
+    import re
+
+    return re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:40]
+
+
+def _entry(section_key: str, data_keys: tuple[str, ...], title: str) -> dict[str, Any]:
+    allowed = allowed_visuals_for(title)
+    entry: dict[str, Any] = {
+        "id": f"{section_key}.{_slug(title)}",
+        "section": section_key,
+        "title": title,
+        "required_sources": list(data_keys),
+        "allowed_visuals": allowed,
+        # Text-only slides render whatever the data status; data slides need ok sources.
+        "min_status": "any" if allowed == ["text"] else "ok",
+    }
+    if title in _APPENDIX_OF:
+        entry["appendix_of"] = _APPENDIX_OF[title]
+    return entry
+
+
 def _sbr_catalogue() -> tuple[dict[str, Any], ...]:
     from agent.pipeline.build.fallback import SECTION_PLAN
 
-    return tuple(
-        {
-            "section": s.key,
-            "title": title,
-            "required_sources": list(s.data_keys),
-            "allowed_visuals": ["chart", "table", "kpi", "text"],
-            "min_status": "ok",
-        }
-        for s in SECTION_PLAN
-        for title in s.slides
-    )
+    return tuple(_entry(s.key, s.data_keys, title) for s in SECTION_PLAN for title in s.slides)
 
 
 def _qbr_catalogue() -> tuple[dict[str, Any], ...]:
     return tuple(
-        {
-            "section": s.key,
-            "title": title,
-            "required_sources": list(s.data_keys),
-            "allowed_visuals": ["chart", "table", "kpi", "text"],
-            "min_status": "ok",
-        }
-        for s in _qbr_section_specs()
-        for title in s.slides
+        _entry(s.key, s.data_keys, title) for s in _qbr_section_specs() for title in s.slides
     )
 
 

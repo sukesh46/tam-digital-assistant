@@ -110,6 +110,13 @@ def _slide_count(session: InterpreterSession) -> int:
     return parse_slide_count(out)
 
 
+def _insufficient_sections(slide_data: dict[str, Any]) -> list[str]:
+    """Sources whose section is not ok (publish and the UI report these)."""
+    from agent.pipeline.collectors.registry import SOURCE_KEYS
+
+    return [k for k in SOURCE_KEYS if (slide_data.get(k) or {}).get("status") != "ok"]
+
+
 def _build_deck_spec_path(
     slide_data: dict[str, Any],
     *,
@@ -163,6 +170,7 @@ def _build_deck_spec_path(
             "bytes": len(pptx_bytes),
             "path": str(out_pptx),
             "authoring_mode": "spec",
+            "insufficient_sections": _insufficient_sections(slide_data),
             "spec_slide_count": len(spec.slides),
             "upload_names": list(SPEC_PATH_UPLOAD_NAMES),
             "used_model_sections": 1,
@@ -355,19 +363,7 @@ def build_deck(
         else:
             mode = "fallback"
 
-        insufficient = [
-            k
-            for k in (
-                "cost",
-                "commitments",
-                "optimization",
-                "trusted_advisor",
-                "support",
-                "inventory",
-                "security",
-            )
-            if (slide_data.get(k) or {}).get("status") != "ok"
-        ]
+        insufficient = _insufficient_sections(slide_data)
         return {
             "build_mode": mode,
             "slide_count": final_count,

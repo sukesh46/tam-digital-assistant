@@ -50,4 +50,28 @@ describe('managementMode', () => {
     expect(r.management_id).toBe('111122223333')
     expect(r.mode_reason).toBeNull()
   })
+
+  it('unverified single organisation never qualifies', () => {
+    const unverified: RegistryOrganisation[] = [
+      { ...orgs[0]!, management_status: 'unverified' },
+    ]
+    for (const useManagement of [true, false]) {
+      const r = managementMode(['444455556666'], unverified, useManagement)
+      expect(r.qualifies).toBe(false)
+      expect(r.mode).toBe(2)
+      expect(r.management_id).toBeNull()
+    }
+    expect(managementMode(['444455556666'], unverified, true).mode_reason).toBe(
+      'management_unverified',
+    )
+  })
+
+  it('single organisation without a management account does not qualify', () => {
+    const none: RegistryOrganisation[] = [{ ...orgs[0]!, management_id: null }]
+    expect(managementMode(['444455556666'], none, true).qualifies).toBe(false)
+  })
+
+  it('empty selection does not qualify', () => {
+    expect(managementMode([], orgs, true).qualifies).toBe(false)
+  })
 })

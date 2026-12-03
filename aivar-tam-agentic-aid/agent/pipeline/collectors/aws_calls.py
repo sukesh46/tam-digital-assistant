@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
+import threading
+from collections.abc import Callable
+from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -69,6 +73,61 @@ _THROTTLE_CODES = frozenset(
 
 
 @dataclass
+class CallStats:
+    """Per-task AWS call counters (shared across the task's helper threads)."""
+
+    pages: int = 0
+    throttles: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    def add(self, *, pages: int = 0, throttles: int = 0) -> None:
+        with self._lock:
+            self.pages += pages
+            self.throttles += throttles
+
+
+_STATS: contextvars.ContextVar[CallStats | None] = contextvars.ContextVar(
+    "collector_call_stats", default=None
+)
+
+
+def begin_call_stats() -> tuple[CallStats, contextvars.Token]:
+    stats = CallStats()
+    return stats, _STATS.set(stats)
+
+
+def end_call_stats(token: contextvars.Token) -> None:
+    _STATS.reset(token)
+
+
+def record_pages(*, pages: int = 1) -> None:
+    stats = _STATS.get()
+    if stats is not None:
+        stats.add(pages=pages)
+
+
+def record_throttle() -> None:
+    stats = _STATS.get()
+    if stats is not None:
+        stats.add(throttles=1)
+
+
+def current_throttles() -> int:
+    stats = _STATS.get()
+    return stats.throttles if stats is not None else 0
+
+
+def is_throttle_code(code: str | None) -> bool:
+    return bool(code) and code in _THROTTLE_CODES
+
+
+def submit_with_context(pool: Executor, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future:
+    """Submit to a helper pool so the task's call stats follow the work."""
+    ctx = contextvars.copy_context()
+    return pool.submit(ctx.run, lambda: fn(*args, **kwargs))
+
+
+@dataclass
 class PagedResult:
     items: list[Any] = field(default_factory=list)
     pages: int = 0
@@ -89,7 +148,7 @@ def default_page_size(service: str, op: str) -> int | None:
     return _PAGE_SIZE.get((service, op))
 
 
-def paginate(
+def _paginate(
     client: Any,
     op: str,
     *,
@@ -214,3 +273,10 @@ def paginate(
     return PagedResult(
         items=items, pages=pages, truncated=truncated, throttled=throttled
     )
+
+
+def paginate(client: Any, op: str, **kwargs: Any) -> PagedResult:
+    """Paginate an AWS list/describe call and record page counts for the task."""
+    result = _paginate(client, op, **kwargs)
+    record_pages(pages=max(1, result.pages))
+    return result

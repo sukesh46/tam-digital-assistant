@@ -1,10 +1,10 @@
+import type { RegistryResult } from '../lib/registryFetch'
 import {
   ApiError,
   type CreateJobBody,
   type HealthResponse,
   type Job,
   type PortfolioResponse,
-  type RegistryResponse,
 } from './types'
 
 let cachedBase: string | null = null
@@ -72,8 +72,15 @@ export function getPortfolio(signal?: AbortSignal) {
   return request<PortfolioResponse>('/portfolio', { signal })
 }
 
-export function getRegistry(signal?: AbortSignal, etag?: string) {
-  return request<RegistryResponse>('/registry', { signal, etag })
+/** Conditional GET: pass the last ETag; a 304 resolves to `{ _notModified: true }`. */
+export function getRegistry(
+  signal?: AbortSignal,
+  etag?: string,
+): Promise<RegistryResult> {
+  return request<Record<string, unknown>>('/registry', {
+    signal,
+    etag,
+  }) as Promise<RegistryResult>
 }
 
 export function createJob(body: CreateJobBody, signal?: AbortSignal) {

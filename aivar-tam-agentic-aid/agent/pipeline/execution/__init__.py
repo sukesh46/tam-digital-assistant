@@ -13,7 +13,16 @@ def build_tasks(
     *,
     member_ids: list[str],
     management_id: str | None,
+    org_account_ids: list[str] | None = None,
+    external_id_param: str | None = None,
+    requested_by: str | None = None,
 ) -> list[Task]:
+    common: dict[str, Any] = {
+        "selected_ids": tuple(member_ids),
+        "org_account_ids": None if org_account_ids is None else tuple(org_account_ids),
+        "external_id_param": external_id_param,
+        "requested_by": requested_by,
+    }
     tasks: list[Task] = []
     if management_id:
         tasks.append(
@@ -22,10 +31,11 @@ def build_tasks(
                 account_id=management_id,
                 member_ids=tuple(member_ids),
                 label="payer",
+                **common,
             )
         )
     for aid in member_ids:
-        tasks.append(Task(kind="collect_account", account_id=aid, label=aid))
+        tasks.append(Task(kind="collect_account", account_id=aid, label=aid, **common))
     return tasks
 
 

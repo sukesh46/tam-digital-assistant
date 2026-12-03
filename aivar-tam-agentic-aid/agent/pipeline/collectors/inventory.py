@@ -8,8 +8,9 @@ from typing import Any, Callable
 from botocore.exceptions import ClientError
 
 from agent.pipeline.collectors import contracts as C
+from agent.pipeline.collectors import posture as P
 from agent.pipeline.collectors import reasons
-from agent.pipeline.collectors.aws_calls import make_client, paginate
+from agent.pipeline.collectors.aws_calls import make_client, paginate, submit_with_context
 from agent.pipeline.collectors.base import Result, guarded
 from agent.pipeline.collectors.regions import enabled_regions
 from agent.pipeline.xref.extract import accounts_in_arn
@@ -38,6 +39,50 @@ def _arn_ref(
     }
 
 
+_SKIP_CODES = frozenset(
+    {"OptInRequired", "AuthFailure", "UnauthorizedOperation", "AccessDenied", "AccessDeniedException"}
+)
+POSTURE_KEYS = (
+    "ec2_posture",
+    "rds_posture",
+    "eks_posture",
+    "cache_posture",
+    "nat_rows",
+    "idle_eip_rows",
+    "lb_rows",
+    "open_sg_rows",
+)
+
+
+def _network_posture(
+    session: Any, *, account_id: str, region: str
+) -> tuple[dict[str, list[dict[str, Any]]], bool, bool]:
+    """NAT gateways, idle Elastic IPs, internet-facing LBs, world-open security groups.
+
+    Returns (rows, collected, truncated). A role that predates these read actions
+    is skipped (collected=False) instead of failing the whole inventory: posture
+    is additive and the deck says when network data is unavailable.
+    """
+    ec2 = make_client(session, "ec2", region_name=region)
+    elb = make_client(session, "elbv2", region_name=region)
+    try:
+        nat = paginate(ec2, "describe_nat_gateways", result_key=C.EC2_NAT_RESULT)
+        eips = paginate(ec2, "describe_addresses", result_key=C.EC2_ADDRESSES_RESULT)
+        lbs = paginate(elb, "describe_load_balancers", result_key=C.ELBV2_LB_RESULT)
+        sgs = paginate(ec2, "describe_security_groups", result_key=C.EC2_SG_RESULT)
+    except ClientError as exc:
+        if (exc.response or {}).get("Error", {}).get("Code") in _SKIP_CODES:
+            return {}, False, False
+        raise
+    rows = {
+        "nat_rows": P.nat_gateway_rows(nat.items, account_id=account_id, region=region),
+        "idle_eip_rows": P.idle_eip_rows(eips.items, account_id=account_id, region=region),
+        "lb_rows": P.internet_facing_lb_rows(lbs.items, account_id=account_id, region=region),
+        "open_sg_rows": P.open_security_groups(sgs.items, account_id=account_id, region=region),
+    }
+    return rows, True, any(r.truncated for r in (nat, eips, lbs, sgs))
+
+
 def collect_inventory(
     *,
     session_factory: SessionFactory,
@@ -53,25 +98,31 @@ def collect_inventory(
     ec2_rows: list[list[str]] = []
     data_rows: list[list[str]] = []
     arn_refs: list[dict[str, str]] = []
+    posture: dict[str, list[dict[str, Any]]] = {k: [] for k in POSTURE_KEYS}
+    network_regions_ok = 0
     any_truncated = False
 
     def _for_account(
         account_id: str,
-    ) -> tuple[str, str, list[list[str]], list[list[str]], list[dict[str, str]], bool]:
+    ) -> tuple[str, str, list[list[str]], list[list[str]], list[dict[str, str]], bool, dict[str, Any]]:
         def _run() -> dict[str, Any]:
             session = session_factory(account_id)
             region_names = enabled_regions(session, home_region=home_region)
             local_ec2: list[list[str]] = []
             local_data: list[list[str]] = []
             local_arns: list[dict[str, str]] = []
+            local_post: dict[str, Any] = {k: [] for k in POSTURE_KEYS}
+            local_post["network_regions_ok"] = 0
             truncated = False
 
             def _region_work(
                 region: str,
-            ) -> tuple[list[list[str]], list[list[str]], list[dict[str, str]], bool]:
+            ) -> tuple[list[list[str]], list[list[str]], list[dict[str, str]], bool, dict[str, Any]]:
                 rows_e: list[list[str]] = []
                 rows_d: list[list[str]] = []
                 refs: list[dict[str, str]] = []
+                post: dict[str, Any] = {k: [] for k in POSTURE_KEYS}
+                post["network_regions_ok"] = 0
                 region_truncated = False
                 try:
                     ec2 = make_client(session, "ec2", region_name=region)
@@ -88,6 +139,9 @@ def collect_inventory(
                     for ri, res in enumerate(ec2_page.items):
                         for ii, inst in enumerate(res.get("Instances") or []):
                             iid = str(inst.get("InstanceId") or "")
+                            post["ec2_posture"].append(
+                                P.ec2_posture(inst, account_id=account_id, region=region)
+                            )
                             rows_e.append(
                                 [
                                     account_id,
@@ -119,6 +173,9 @@ def collect_inventory(
                     region_truncated = region_truncated or rds_page.truncated
                     for di, db in enumerate(rds_page.items):
                         db_id = str(db.get("DBInstanceIdentifier") or "")
+                        post["rds_posture"].append(
+                            P.rds_instance_posture(db, account_id=account_id, region=region)
+                        )
                         rows_d.append(
                             [
                                 account_id,
@@ -145,6 +202,9 @@ def collect_inventory(
                     region_truncated = region_truncated or cluster_page.truncated
                     for ci, cluster in enumerate(cluster_page.items):
                         cid = str(cluster.get("DBClusterIdentifier") or "")
+                        post["rds_posture"].append(
+                            P.rds_cluster_posture(cluster, account_id=account_id, region=region)
+                        )
                         rows_d.append(
                             [
                                 account_id,
@@ -171,6 +231,9 @@ def collect_inventory(
                     region_truncated = region_truncated or eks_page.truncated
                     for name in eks_page.items:
                         desc = eks.describe_cluster(name=name).get("cluster") or {}
+                        post["eks_posture"].append(
+                            P.eks_posture(desc, account_id=account_id, region=region, name=str(name))
+                        )
                         rows_d.append(
                             [
                                 account_id,
@@ -200,6 +263,9 @@ def collect_inventory(
                     )
                     region_truncated = region_truncated or cache_page.truncated
                     for c in cache_page.items:
+                        post["cache_posture"].append(
+                            P.cache_posture(c, account_id=account_id, region=region)
+                        )
                         rows_d.append(
                             [
                                 account_id,
@@ -209,26 +275,38 @@ def collect_inventory(
                                 str(c.get("CacheNodeType") or ""),
                             ]
                         )
+                    net_rows, net_ok, net_trunc = _network_posture(
+                        session, account_id=account_id, region=region
+                    )
+                    if net_ok:
+                        post["network_regions_ok"] = 1
+                        region_truncated = region_truncated or net_trunc
+                        for key, rows in net_rows.items():
+                            post[key].extend(rows)
                 except ClientError as exc:
                     code = (exc.response or {}).get("Error", {}).get("Code")
                     if code in {"OptInRequired", "AuthFailure", "UnauthorizedOperation"}:
-                        return rows_e, rows_d, refs, region_truncated
+                        return rows_e, rows_d, refs, region_truncated, post
                     raise
-                return rows_e, rows_d, refs, region_truncated
+                return rows_e, rows_d, refs, region_truncated, post
 
             with ThreadPoolExecutor(max_workers=min(region_workers, max(1, len(region_names)))) as pool:
-                futs = [pool.submit(_region_work, r) for r in region_names]
+                futs = [submit_with_context(pool, _region_work, r) for r in region_names]
                 for fut in as_completed(futs):
-                    e, d, refs, t = fut.result()
+                    e, d, refs, t, post = fut.result()
                     local_ec2.extend(e)
                     local_data.extend(d)
                     local_arns.extend(refs)
                     truncated = truncated or t
+                    for key in POSTURE_KEYS:
+                        local_post[key].extend(post.get(key) or [])
+                    local_post["network_regions_ok"] += int(post.get("network_regions_ok") or 0)
             return {
                 "ec2": local_ec2,
                 "data": local_data,
                 "arn_refs": local_arns,
                 "truncated": truncated,
+                "posture": local_post,
             }
 
         result = guarded("inventory", reasons.INVENTORY_HOW, _run)
@@ -240,22 +318,26 @@ def collect_inventory(
                 list((result.data or {}).get("data") or []),
                 list((result.data or {}).get("arn_refs") or []),
                 bool((result.data or {}).get("truncated")),
+                dict((result.data or {}).get("posture") or {}),
             )
         if result.status == "insufficient":
-            return account_id, "not_enabled", [], [], [], False
+            return account_id, "not_enabled", [], [], [], False, {}
         if result.status == "denied":
-            return account_id, "denied", [], [], [], False
-        return account_id, "error", [], [], [], False
+            return account_id, "denied", [], [], [], False, {}
+        return account_id, "error", [], [], [], False, {}
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futs = [pool.submit(_for_account, a) for a in account_ids]
+        futs = [submit_with_context(pool, _for_account, a) for a in account_ids]
         for fut in as_completed(futs):
-            aid, status, e, d, refs, trunc = fut.result()
+            aid, status, e, d, refs, trunc, post = fut.result()
             per_account[aid] = status
             ec2_rows.extend(e)
             data_rows.extend(d)
             arn_refs.extend(refs)
             any_truncated = any_truncated or trunc
+            for key in POSTURE_KEYS:
+                posture[key].extend(post.get(key) or [])
+            network_regions_ok += int(post.get("network_regions_ok") or 0)
 
     if any(v == "ok" for v in per_account.values()):
         return Result(
@@ -264,6 +346,11 @@ def collect_inventory(
                 "ec2_rows": ec2_rows,
                 "data_rows": data_rows,
                 "arn_refs": arn_refs,
+                **{k: posture[k] for k in POSTURE_KEYS},
+                "posture_collected": True,
+                # True when at least one Region returned network data; False means the
+                # role lacks the (newer) network read actions: say so, don't report zeros.
+                "network_collected": network_regions_ok > 0,
                 "per_account_status": per_account,
                 "truncated": any_truncated,
             },

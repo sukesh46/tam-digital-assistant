@@ -278,3 +278,86 @@ def test_stamp_and_canonicalise_sets_account_id() -> None:
     }
     tables = stamp_and_canonicalise(env)
     assert tables["support.cases"][0]["account_id"] == "111122223333"
+
+
+# --- Post-phase-9 audit fixes --------------------------------------------------
+
+
+def _commit_ok(aid: str, cov: float) -> dict:
+    return {
+        "status": "ok",
+        "data": {
+            "categories": ["2026-01"],
+            "series": {"SP coverage %": [cov]},
+        },
+        "per_account": {aid: "ok"},
+    }
+
+
+def test_commitments_attribution_survives_a_failed_member() -> None:
+    """A failed account must not shift other accounts' commitments onto its id."""
+    a, b, c = "111111111111", "222222222222", "333333333333"
+    merged = merge_envelopes_in_memory(
+        members=[
+            {"kind": "collect_account", "account_id": a, "sources": {}},
+            {"kind": "collect_account", "account_id": b, "sources": {"commitments": _commit_ok(b, 40.0)}},
+            {"kind": "collect_account", "account_id": c, "sources": {"commitments": _commit_ok(c, 70.0)}},
+        ],
+        payer=None,
+    )
+    per = merged["commitments"]["data"]["per_account_series"]
+    assert set(per) == {b, c}
+    assert per[b]["series"]["SP coverage %"] == [40.0]
+    assert per[c]["series"]["SP coverage %"] == [70.0]
+
+
+def test_single_ok_commitments_member_is_labelled_with_its_own_account() -> None:
+    a, b = "111111111111", "222222222222"
+    merged = merge_envelopes_in_memory(
+        members=[
+            {"kind": "collect_account", "account_id": a, "sources": {}},
+            {"kind": "collect_account", "account_id": b, "sources": {"commitments": _commit_ok(b, 55.0)}},
+        ],
+        payer=None,
+    )
+    assert set(merged["commitments"]["data"]["per_account_series"]) == {b}
+
+
+def _cost_months(account_id: str, months: list[str], amount: float) -> dict:
+    return {
+        "status": "ok",
+        "data": {
+            "monthly": {"categories": months, "series": {"Total": [amount] * len(months)}},
+            "by_service_raw": {"categories": months, "series": {"Amazon EC2": [amount] * len(months)}},
+            "by_account_raw": {"categories": months, "series": {account_id: [amount] * len(months)}},
+        },
+        "per_account": {account_id: "ok"},
+    }
+
+
+def test_cost_merge_is_order_independent_with_different_months() -> None:
+    a, b = "111111111111", "222222222222"
+    ma = {"kind": "collect_account", "account_id": a,
+          "sources": {"cost": _cost_months(a, ["2026-02", "2026-03"], 10.0)}}
+    mb = {"kind": "collect_account", "account_id": b,
+          "sources": {"cost": _cost_months(b, ["2026-01", "2026-02"], 5.0)}}
+    ab = merge_envelopes_in_memory(members=[ma, mb], payer=None)["cost"]["data"]
+    ba = merge_envelopes_in_memory(members=[mb, ma], payer=None)["cost"]["data"]
+    assert ab["monthly"]["categories"] == ["2026-01", "2026-02", "2026-03"]
+    assert ab["monthly"] == ba["monthly"]
+    assert ab["by_service_raw"] == ba["by_service_raw"]
+    assert ab["monthly"]["series"]["Total"] == [5.0, 15.0, 10.0]
+
+
+def test_missing_member_is_recorded_as_error_in_per_account_status() -> None:
+    a, b = "111111111111", "222222222222"
+    merged = merge_envelopes_in_memory(
+        members=[
+            {"kind": "collect_account", "account_id": a, "sources": {"cost": _cost_ok(1.0, a)}},
+            {"kind": "collect_account", "account_id": b, "sources": {}, "load_error": "NoSuchKey"},
+        ],
+        payer=None,
+    )
+    per = merged["cost"]["per_account"]
+    assert per[a] == "ok"
+    assert per[b] == "error"

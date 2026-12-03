@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
-from agent.pipeline.normalise.facts import Fact, validate_insight_numbers
+from agent.pipeline.normalise.facts import Fact, find_invented_numbers
 
 BANNED_TERMS = ("cli" + "ents",)  # customers only
 _ARN_RE = re.compile(r"\barn:[a-z0-9-]+:", re.I)
@@ -14,7 +14,10 @@ _CRED_RE = re.compile(
     re.I,
 )
 _ACCOUNT_ID_RE = re.compile(r"\b\d{12}\b")
-_FACT_PLACEHOLDER_RE = re.compile(r"\{\{fact:([a-z0-9_.]+)\}\}")
+# Detection is case-insensitive on purpose: a mis-cased id must be reported as an
+# unknown fact (and never silently rendered as literal "{{fact:...}}" text).
+_FACT_PLACEHOLDER_RE = re.compile(r"\{\{\s*fact\s*:\s*([A-Za-z0-9_.\-]+)\s*\}\}", re.I)
+_ALIAS_RE = re.compile(r"(?<![A-Za-z0-9])A\d{2,}(?![A-Za-z0-9])")
 
 
 def scrub_secrets(text: str) -> str:
@@ -37,6 +40,39 @@ def extract_fact_placeholders(text: str) -> list[str]:
     return _FACT_PLACEHOLDER_RE.findall(text or "")
 
 
+def _check_text(
+    text: str,
+    *,
+    facts: list[Fact],
+    known: set[str],
+    data_labels: Iterable[str] | None,
+    allow_placeholders: bool,
+    allow_aliases: bool,
+) -> list[str]:
+    errors: list[str] = []
+    banned = find_banned_terms(text)
+    if banned:
+        errors.append(f"banned term(s): {banned}")
+    if _ARN_RE.search(text) or _CRED_RE.search(text):
+        errors.append("ARN or credential-like text")
+    if _ACCOUNT_ID_RE.search(text):
+        errors.append("raw 12-digit account id")
+    if not allow_aliases and _ALIAS_RE.search(text):
+        errors.append("account alias in a title (aliases/ids belong in tables)")
+    placeholders = extract_fact_placeholders(text)
+    if placeholders and not allow_placeholders:
+        errors.append("fact placeholders are not allowed here")
+    for pid in placeholders:
+        if pid not in known:
+            errors.append(f"unknown fact id {pid}")
+    # Placeholders are substituted later, so strip them before the number check.
+    stripped = _FACT_PLACEHOLDER_RE.sub("", text)
+    invented = find_invented_numbers(stripped, facts, data_labels=list(data_labels or []))
+    if invented:
+        errors.append(f"invented number(s): {invented}")
+    return errors
+
+
 def validate_slide_bullets(
     bullets: Iterable[str],
     *,
@@ -44,25 +80,40 @@ def validate_slide_bullets(
     data_labels: Iterable[str] | None = None,
     known_fact_ids: set[str] | None = None,
 ) -> list[str]:
-    """Return error strings; empty means ok."""
-    errors: list[str] = []
+    """Return error strings; empty means ok. Bullets may use {{fact:id}} and aliases."""
     known = known_fact_ids or {f.id for f in facts}
+    errors: list[str] = []
     for bullet in bullets:
-        banned = find_banned_terms(bullet)
-        if banned:
-            errors.append(f"banned term(s): {banned}")
-        if _ARN_RE.search(bullet) or _CRED_RE.search(bullet):
-            errors.append("ARN or credential-like text in bullet")
-        # Placeholders are substituted later — strip them before number check.
-        stripped = _FACT_PLACEHOLDER_RE.sub("", bullet)
-        for pid in extract_fact_placeholders(bullet):
-            if pid not in known:
-                errors.append(f"unknown fact id {pid}")
-        ok, bad = validate_insight_numbers(
-            stripped, facts, data_labels=list(data_labels or [])
+        errors.extend(
+            _check_text(
+                bullet, facts=facts, known=known, data_labels=data_labels,
+                allow_placeholders=True, allow_aliases=True,
+            )
         )
-        if not ok:
-            errors.append(f"invented number(s): {sorted(bad)}")
+    return errors
+
+
+def validate_title(
+    title: str,
+    *,
+    facts: list[Fact],
+    data_labels: Iterable[str] | None = None,
+    known_fact_ids: set[str] | None = None,
+) -> list[str]:
+    """Titles: same rules as bullets, but no placeholders (length) and no account ids/aliases."""
+    known = known_fact_ids or {f.id for f in facts}
+    return _check_text(
+        title, facts=facts, known=known, data_labels=data_labels,
+        allow_placeholders=False, allow_aliases=False,
+    )
+
+
+def validate_footer(text: str) -> list[str]:
+    errors: list[str] = []
+    if find_banned_terms(text):
+        errors.append("banned term in source footer")
+    if _ARN_RE.search(text) or _CRED_RE.search(text) or _ACCOUNT_ID_RE.search(text):
+        errors.append("ARN, credential or account id in source footer")
     return errors
 
 

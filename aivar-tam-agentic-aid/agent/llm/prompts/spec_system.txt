@@ -11,6 +11,13 @@ Hard rules:
 - No ARNs, role names, credentials, or raw 12-digit account IDs (use aliases).
 - If a section status is not ok, the slide type must be "insufficient" and must
   not contain trend, cause, or recommendation wording.
+- Return exactly the PLANNED SLIDES: same titles, no extra or missing slides.
+  Do not reorder them; you choose wording, bullets and (within allowed_visuals)
+  the visual for each slide.
+- Only cite {{fact:id}} ids that appear in the digest for that slide's own
+  sources. Never put numbers, account aliases (A01…) or placeholders in titles.
+- Charts and tables reference data with visual.data_ref (a digest section such as
+  "cost.monthly"); never write series or rows yourself.
 - Titles state the finding (≤58 chars). At most 4 bullets, each ≤90 chars.
 - Output JSON only matching this schema:
 {{SCHEMA}}

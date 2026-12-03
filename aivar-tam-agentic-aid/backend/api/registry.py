@@ -232,17 +232,30 @@ class DynamoRegistryStore:
         self._resource_table = ddb.Table(self.table_name)
         return self._resource_table
 
-    def _bump(self, table) -> tuple[int, str]:
-        now = _now_iso()
-        resp = table.update_item(
-            Key={"pk": version_pk(), "sk": version_sk()},
-            UpdateExpression="ADD #v :one SET updated_at = :u",
-            ExpressionAttributeNames={"#v": "version"},
-            ExpressionAttributeValues={":one": 1, ":u": now},
-            ReturnValues="UPDATED_NEW",
-        )
-        attrs = resp.get("Attributes") or {}
-        return int(attrs.get("version") or 0), str(attrs.get("updated_at") or now)
+    def _tx_client(self):
+        return self._client or self._table().meta.client
+
+    @staticmethod
+    def _serialise(item: dict[str, Any]) -> dict[str, Any]:
+        from boto3.dynamodb.types import TypeSerializer
+
+        ser = TypeSerializer()
+        return {k: ser.serialize(v) for k, v in item.items() if v is not None}
+
+    def _bump_item(self) -> dict[str, Any]:
+        """The version bump as a transaction item (so it commits with the write)."""
+        return {
+            "Update": {
+                "TableName": self.table_name,
+                "Key": {"pk": {"S": version_pk()}, "sk": {"S": version_sk()}},
+                "UpdateExpression": "ADD #v :one SET updated_at = :u",
+                "ExpressionAttributeNames": {"#v": "version"},
+                "ExpressionAttributeValues": {":one": {"N": "1"}, ":u": {"S": _now_iso()}},
+            }
+        }
+
+    def _transact(self, items: list[dict[str, Any]]) -> None:
+        self._tx_client().transact_write_items(TransactItems=items)
 
     def get_version(self) -> tuple[int, str | None]:
         try:
@@ -258,22 +271,25 @@ class DynamoRegistryStore:
 
     def put_org(self, org: OrgMeta) -> None:
         settings = load_settings()
-        table = self._table()
         item = {
             "pk": org_pk(org.org_id),
             "sk": org_meta_sk(),
             "org_id": org.org_id,
             "display_name": org.display_name,
             "management_id": org.management_id,
-            "readonly_role_name": org.readonly_role_name
-            or settings.READONLY_ROLE_NAME,
+            "readonly_role_name": org.readonly_role_name or settings.READONLY_ROLE_NAME,
             "external_id_param": org.external_id_param,
             "management_status": org.management_status,
             "verified_at": org.verified_at,
         }
         try:
-            table.put_item(Item={k: v for k, v in item.items() if v is not None})
-            self._bump(table)
+            # One transaction: the org row and the version bump commit together.
+            self._transact(
+                [
+                    {"Put": {"TableName": self.table_name, "Item": self._serialise(item)}},
+                    self._bump_item(),
+                ]
+            )
         except ClientError as exc:
             self._raise_access(exc)
             raise
@@ -281,7 +297,6 @@ class DynamoRegistryStore:
     def put_account(self, *, org_id: str, account: RegistryAccount) -> None:
         if not ACCOUNT_RE.match(account.account_id):
             raise ValueError("account_id must be 12 digits")
-        table = self._table()
         added = account.added_at or _now_iso()
         reverse = {
             "pk": account_pk(account.account_id),
@@ -299,20 +314,30 @@ class DynamoRegistryStore:
             "added_at": added,
         }
         try:
-            # Condition: reverse index must not already point at another org.
-            table.put_item(
-                Item=reverse,
-                ConditionExpression="attribute_not_exists(pk) OR org_id = :oid",
-                ExpressionAttributeValues={":oid": org_id},
+            # All-or-nothing: guard (account belongs to one org), the account row and
+            # the version bump. A failure can no longer leave a guard with no account.
+            self._transact(
+                [
+                    {
+                        "Put": {
+                            "TableName": self.table_name,
+                            "Item": self._serialise(reverse),
+                            "ConditionExpression": "attribute_not_exists(pk) OR org_id = :oid",
+                            "ExpressionAttributeValues": {":oid": {"S": org_id}},
+                        }
+                    },
+                    {"Put": {"TableName": self.table_name, "Item": self._serialise(item)}},
+                    self._bump_item(),
+                ]
             )
-            table.put_item(Item={k: v for k, v in item.items() if v is not None})
-            self._bump(table)
         except ClientError as exc:
             code = (exc.response.get("Error") or {}).get("Code")
-            if code == "ConditionalCheckFailedException":
-                raise ValueError(
-                    f"account {account.account_id} already belongs to another organisation"
-                ) from exc
+            if code == "TransactionCanceledException":
+                reasons = [r.get("Code") for r in exc.response.get("CancellationReasons") or []]
+                if reasons and reasons[0] == "ConditionalCheckFailed":
+                    raise ValueError(
+                        f"account {account.account_id} already belongs to another organisation"
+                    ) from exc
             self._raise_access(exc)
             raise
 

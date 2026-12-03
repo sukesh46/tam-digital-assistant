@@ -8,6 +8,7 @@ from typing import Any
 
 from agent.pipeline.collectors import reasons
 from agent.pipeline.collectors.registry import SOURCE_KEYS, scope_for
+from agent.pipeline.normalise import posture as posture_tables
 from agent.pipeline.normalise.canonical import build_canonical
 from agent.pipeline.normalise.facts import (
     build_commitment_facts,
@@ -15,6 +16,7 @@ from agent.pipeline.normalise.facts import (
     build_coverage_facts,
     build_cross_account_facts,
     build_inventory_facts,
+    build_posture_facts,
     build_optimization_facts,
     build_security_facts,
     build_support_facts,
@@ -283,6 +285,20 @@ def _build_inventory(section: dict[str, Any]) -> dict[str, Any]:
         }
         if data.get("per_account_status"):
             out["per_account_status"] = data["per_account_status"]
+        if data.get("posture_collected"):
+            out["posture_collected"] = True
+            out["network_collected"] = bool(data.get("network_collected"))
+            out["ec2_posture"] = posture_tables.ec2_posture_table(data.get("ec2_posture") or [])
+            out["rds"] = posture_tables.rds_table(data.get("rds_posture") or [])
+            out["eks"] = posture_tables.eks_table(data.get("eks_posture") or [])
+            out["cache"] = posture_tables.cache_table(data.get("cache_posture") or [])
+            if out["network_collected"]:
+                out["network"] = posture_tables.network_table(
+                    data.get("nat_rows") or [],
+                    data.get("idle_eip_rows") or [],
+                    data.get("lb_rows") or [],
+                    data.get("open_sg_rows") or [],
+                )
         return _envelope("ok", out, as_of=section.get("as_of"))
     except Exception:  # noqa: BLE001
         return _envelope("error", reason=reasons.ERROR, how_to_enable=reasons.ERROR_HOW)
@@ -494,6 +510,63 @@ def _build_coverage(sections: dict[str, dict[str, Any]]) -> dict[str, Any]:
     return _envelope("ok", {"rows": rows})
 
 
+
+# --- canonical-table adapters ----------------------------------------------------
+# Facts are computed from the account-stamped canonical tables, not from the
+# presentation-shaped section dicts (which are capped for slide layout).
+
+
+def _ec2_rows_from(tables: dict[str, list[dict[str, Any]]]) -> list[list[str]]:
+    return [
+        [r.get("account_id") or "", r.get("region", ""), r.get("instance_id", ""),
+         r.get("instance_type", ""), r.get("state", "")]
+        for r in tables.get("inventory.ec2", [])
+    ]
+
+
+def _data_rows_from(tables: dict[str, list[dict[str, Any]]]) -> list[list[str]]:
+    return [
+        [r.get("account_id") or "", r.get("region", ""), r.get("service", ""),
+         r.get("resource_id", ""), r.get("detail", "")]
+        for r in tables.get("inventory.data", [])
+    ]
+
+
+def _iam_rows_from(tables: dict[str, list[dict[str, Any]]]) -> list[list[str]]:
+    return [
+        [r.get("account_id") or "", r.get("root_mfa") or "—", r.get("root_keys") or "—",
+         r.get("password_policy") or "—", r.get("users") or "—"]
+        for r in tables.get("security.iam", [])
+    ]
+
+
+def _cases_from(tables: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    return [
+        {"account_id": r.get("account_id"), "case_id": r.get("case_id"),
+         "status": r.get("status"), "severityCode": r.get("severity"),
+         "categoryCode": r.get("category")}
+        for r in tables.get("support.cases", [])
+    ]
+
+
+def _ta_items_from(tables: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    return [dict(r) for r in tables.get("trusted_advisor.items", [])]
+
+
+def _xrefs_from(tables: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    return [dict(r) for r in tables.get("cross_account.refs", [])]
+
+
+def _optimization_from(
+    tables: dict[str, list[dict[str, Any]]],
+) -> tuple[Decimal, int, str | None]:
+    """(total savings, recommendation count, top action) from deduped recs."""
+    recs = tables.get("optimization.recs", [])
+    total = sum((r.get("monthly_savings") or Decimal(0) for r in recs), Decimal(0))
+    top = max(recs, key=lambda r: r.get("monthly_savings") or Decimal(0), default=None)
+    return total, len(recs), (str(top.get("action")) if top and top.get("action") else None)
+
+
 def build_slide_data(
     raw: dict[str, Any],
     *,
@@ -533,7 +606,7 @@ def build_slide_data(
     )
     coverage = _build_coverage(built)
 
-    # Canonical tables drive facts (D6 — no longer discarded).
+    # Canonical, account-stamped tables drive the list-based facts below.
     try:
         tables = build_canonical(raw, account_ids=account_ids)
     except Exception:  # noqa: BLE001 — malformed raw must not fail the job
@@ -575,14 +648,12 @@ def build_slide_data(
         commitments["facts"] = []
 
     if optimization["status"] == "ok":
-        odata = optimization.get("data") or {}
-        top_rows = (odata.get("top") or {}).get("rows") or []
-        top_action = str(top_rows[0][0]) if top_rows else None
+        total_savings, rec_count, top_action = _optimization_from(tables)
         optimization["facts"] = [
             f.to_dict()
             for f in build_optimization_facts(
-                total_savings=Decimal(str(odata.get("total_monthly_savings_usd") or 0)),
-                recommendation_count=int(odata.get("recommendation_count") or len(top_rows)),
+                total_savings=total_savings,
+                recommendation_count=rec_count,
                 top_action=top_action,
             )
         ]
@@ -590,16 +661,16 @@ def build_slide_data(
         optimization["facts"] = []
 
     if inventory["status"] == "ok":
+        inventory_facts = build_inventory_facts(
+            ec2_rows=_ec2_rows_from(tables),
+            data_rows=_data_rows_from(tables),
+        )
         idata = inventory.get("data") or {}
-        inventory["facts"] = [
-            f.to_dict()
-            for f in build_inventory_facts(
-                ec2_rows=list(idata.get("ec2_rows") or (idata.get("ec2") or {}).get("rows") or []),
-                data_rows=list(
-                    idata.get("data_rows") or (idata.get("data_k8s") or {}).get("rows") or []
-                ),
+        if idata.get("posture_collected"):
+            inventory_facts += build_posture_facts(
+                tables, network_collected=bool(idata.get("network_collected"))
             )
-        ]
+        inventory["facts"] = [f.to_dict() for f in inventory_facts]
     else:
         inventory["facts"] = []
 
@@ -608,7 +679,7 @@ def build_slide_data(
         trusted_advisor["facts"] = [
             f.to_dict()
             for f in build_trusted_advisor_facts(
-                items=list(tdata.get("items") or []),
+                items=_ta_items_from(tables),
                 definitions_only=bool(tdata.get("definitions_only")),
             )
         ]
@@ -619,27 +690,21 @@ def build_slide_data(
         sdata = security.get("data") or {}
         security["facts"] = [
             f.to_dict()
-            for f in build_security_facts(
-                iam_rows=list(sdata.get("rows") or (sdata.get("iam") or {}).get("rows") or [])
-            )
+            for f in build_security_facts(iam_rows=_iam_rows_from(tables))
         ]
     else:
         security["facts"] = []
 
     if support["status"] == "ok":
-        spdata = support.get("data") or {}
         support["facts"] = [
-            f.to_dict()
-            for f in build_support_facts(cases=list(spdata.get("cases") or []))
+            f.to_dict() for f in build_support_facts(cases=_cases_from(tables))
         ]
     else:
         support["facts"] = []
 
     if cross_account["status"] == "ok":
-        xdata = cross_account.get("data") or {}
         cross_account["facts"] = [
-            f.to_dict()
-            for f in build_cross_account_facts(refs=list(xdata.get("refs") or []))
+            f.to_dict() for f in build_cross_account_facts(refs=_xrefs_from(tables))
         ]
     else:
         cross_account["facts"] = []
@@ -676,9 +741,6 @@ def build_slide_data(
         series={},
         categories=[],
     ).to_dict()
-
-    # Attach canonical tables for audit / Phase 5 collectors (not part of SlideData schema).
-    _ = tables
 
     slide = {
         "meta": {

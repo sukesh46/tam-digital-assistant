@@ -48,9 +48,10 @@ def run_tasks(
         for t in shard:
             items.append(
                 {
-                    "kind": t.kind,
-                    "account_id": t.account_id,
-                    "member_ids": list(t.member_ids),
+                    # Task.to_payload carries kind, account, members, the selected
+                    # (in-scope) set, org accounts (or null), external-id param and
+                    # requester; the Step Functions Map passes these to the dispatcher.
+                    **t.to_payload(),
                     "job_id": job_id,
                     "tam_id": tam_id,
                     "period": period,

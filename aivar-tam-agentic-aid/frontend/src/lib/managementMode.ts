@@ -33,14 +33,16 @@ export function managementMode(
 
   const singleOrg = orgIds.size === 1
   const org = singleOrg ? orgById.get([...orgIds][0]!) : undefined
+  // The switch is offered only for one organisation whose management account
+  // is both known and verified.
   const qualifies =
-    Boolean(org) &&
-    org!.management_status === 'verified' &&
-    Boolean(org!.management_id)
+    org !== undefined &&
+    org.management_status === 'verified' &&
+    Boolean(org.management_id)
 
   if (!useManagement) {
     return {
-      qualifies: Boolean(qualifies),
+      qualifies,
       mode: 2,
       management_id: null,
       mode_reason: 'user_opted_out',
@@ -54,9 +56,9 @@ export function managementMode(
       mode_reason: 'spans_organisations',
     }
   }
-  if (!org || org.management_status !== 'verified' || !org.management_id) {
+  if (!qualifies) {
     return {
-      qualifies: Boolean(singleOrg),
+      qualifies: false,
       mode: 2,
       management_id: null,
       mode_reason: 'management_unverified',
@@ -65,7 +67,7 @@ export function managementMode(
   return {
     qualifies: true,
     mode: 1,
-    management_id: org.management_id,
+    management_id: org!.management_id,
     mode_reason: null,
   }
 }

@@ -95,4 +95,8 @@ def test_progress_account_done_increments(monkeypatch) -> None:  # noqa: ANN001
     p.account_done("444455556666", "partial")
     assert len(table.updates) == 2
     assert "ADD accounts_done" in table.updates[0]["UpdateExpression"]
-    assert table.updates[-1]["ExpressionAttributeValues"][":as"]["444455556666"] == "partial"
+    # Each account is written at its own nested path (workers in different microVMs
+    # must not overwrite each other's status map).
+    last = table.updates[-1]
+    assert last["ExpressionAttributeNames"]["#a"] == "444455556666"
+    assert last["ExpressionAttributeValues"][":s"] == "partial"

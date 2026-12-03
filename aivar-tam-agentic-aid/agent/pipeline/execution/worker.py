@@ -27,11 +27,7 @@ def run_collect_worker(payload: dict[str, Any]) -> dict[str, Any]:
     start = date.fromisoformat(str(payload.get("period_start") or payload["period"]["start"])[:10])
     end = date.fromisoformat(str(payload.get("period_end") or payload["period"]["end"])[:10])
 
-    task = Task(
-        kind=kind if kind in {"collect_account", "collect_payer"} else "collect_account",  # type: ignore[arg-type]
-        account_id=account_id,
-        member_ids=tuple(member_ids),
-    )
+    task = Task.from_payload({**payload, "kind": kind, "member_ids": member_ids})
     sfn = boto3.client("stepfunctions", region_name=settings.AWS_REGION)
     try:
         result = run_task_unit(task, job_id=job_id, tam_id=tam_id, start=start, end=end)
