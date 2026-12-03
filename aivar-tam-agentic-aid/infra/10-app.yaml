@@ -34,6 +34,14 @@ Parameters:
   DeckPreferFallback:
     Type: String
     Default: "1"
+  AllowTypedMemberAccounts:
+    Type: String
+    Default: "1"
+    AllowedValues: ["0", "1"]
+    Description: >
+      TEST ONLY. When 1, POST /api/jobs accepts 12-digit member IDs that are not
+      in the DynamoDB portfolio (for cross-account read-only role tests). Set 0
+      for real multi-TAM deployments.
   ExecutionMode:
     Type: String
     Default: threads
@@ -203,10 +211,13 @@ Resources:
                   - bedrock-agentcore:StopCodeInterpreterSession
                   - bedrock-agentcore:GetCodeInterpreterSession
                 Resource: "*"
+              # Same-account + cross-account test: any account's fixed-name
+              # read-only role (no ExternalId). Trust policy on the target
+              # role must still allow this runtime role as principal.
               - Sid: AssumeReadOnly
                 Effect: Allow
                 Action: sts:AssumeRole
-                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${PrefixName}-readonly"
+                Resource: !Sub "arn:aws:iam::*:role/${PrefixName}-readonly"
               - Sid: JobsWrite
                 Effect: Allow
                 Action:
@@ -336,6 +347,7 @@ Resources:
           STACK_PREFIX: !Ref PrefixName
           READONLY_ROLE_NAME: !Sub "${PrefixName}-readonly"
           EXECUTION_MODE: !Ref ExecutionMode
+          ALLOW_TYPED_MEMBER_ACCOUNTS: !Ref AllowTypedMemberAccounts
       Tags:
         - Key: Project
           Value: aivar-tam-aid
@@ -434,6 +446,7 @@ Resources:
         DEFAULT_TAM_ID: !Ref PortfolioSeedTamId
         STACK_PREFIX: !Ref PrefixName
         EXECUTION_MODE: !Ref ExecutionMode
+        ALLOW_TYPED_MEMBER_ACCOUNTS: !Ref AllowTypedMemberAccounts
         # Constructed name avoids a CFN cycle (SFN needs Runtime ARN for dispatcher).
         COLLECT_STATE_MACHINE_ARN: !If
           - IsMicrovm

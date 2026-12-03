@@ -44,6 +44,8 @@ export function NewReviewPage() {
   const navigate = useNavigate()
   const draft = useDraft()
   const [search, setSearch] = useState('')
+  const [typedAccount, setTypedAccount] = useState('')
+  const [typedError, setTypedError] = useState('')
   const [formError, setFormError] = useState('')
   const [mgmtBanner, setMgmtBanner] = useState<{
     member: string
@@ -76,11 +78,35 @@ export function NewReviewPage() {
   }, [customers])
 
   const memberOptions = selectedCustomer?.member_account_ids || []
+  // Portfolio members + any typed/cross-account IDs already selected.
+  const displayAccounts = useMemo(() => {
+    const extra = draft.accountIds.filter((a) => !memberOptions.includes(a))
+    return [...memberOptions, ...extra]
+  }, [memberOptions, draft.accountIds])
   const filtered = useMemo(() => {
     const q = search.trim()
-    if (!q) return memberOptions
-    return memberOptions.filter((a) => a.includes(q))
-  }, [memberOptions, search])
+    if (!q) return displayAccounts
+    return displayAccounts.filter((a) => a.includes(q))
+  }, [displayAccounts, search])
+
+  const addTypedMember = () => {
+    const id = typedAccount.trim()
+    if (!/^\d{12}$/.test(id)) {
+      setTypedError('Account ID must be exactly 12 digits.')
+      return
+    }
+    if (draft.accountIds.includes(id)) {
+      setTypedError('That account is already selected.')
+      return
+    }
+    if (draft.accountIds.length >= 20) {
+      setTypedError('At most 20 accounts can be selected.')
+      return
+    }
+    draft.toggleAccount(id)
+    setTypedAccount('')
+    setTypedError('')
+  }
 
   const mode1 = Boolean(draft.managementId)
   const modeBadge = mode1
@@ -271,12 +297,13 @@ export function NewReviewPage() {
           <p className="p-4 text-sm text-chip-red-text">
             Could not load portfolio. {(portfolio.error as Error).message}
           </p>
-        ) : filtered.length === 0 ? (
+        ) : filtered.length === 0 && !typedAccount ? (
           <p className="p-4 text-sm text-muted">No member accounts for this customer.</p>
         ) : (
           <ul>
             {filtered.map((id) => {
               const checked = draft.accountIds.includes(id)
+              const inPortfolio = memberOptions.includes(id)
               return (
                 <li
                   key={id}
@@ -292,12 +319,58 @@ export function NewReviewPage() {
                   <div className="min-w-0 flex-1">
                     <div className="font-mono text-sm text-ink">{id}</div>
                   </div>
-                  <StatusChip label="In your portfolio" tone="blue" />
+                  <StatusChip
+                    label={inPortfolio ? 'In your portfolio' : 'Added'}
+                    tone={inPortfolio ? 'blue' : 'grey'}
+                  />
                 </li>
               )
             })}
           </ul>
         )}
+
+        <div className="border-t border-hairline px-4 py-3">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
+            Add member account ID
+          </span>
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            <input
+              value={typedAccount}
+              onChange={(e) => {
+                setTypedAccount(e.target.value.replace(/\D/g, '').slice(0, 12))
+                setTypedError('')
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  addTypedMember()
+                }
+              }}
+              placeholder="12-digit account ID"
+              inputMode="numeric"
+              className="min-w-[220px] flex-1 rounded-[14px] border border-hairline bg-white px-3 py-2 font-mono text-sm outline-none focus:border-blue-4"
+              disabled={!draft.customerId}
+              aria-describedby="typed-member-help"
+            />
+            <button
+              type="button"
+              onClick={addTypedMember}
+              disabled={!draft.customerId || typedAccount.length !== 12}
+              className="rounded-[14px] border border-hairline bg-white px-4 py-2 text-sm font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Add
+            </button>
+          </div>
+          <p id="typed-member-help" className="mt-1.5 text-xs text-muted">
+            For a work account that trusts this app&apos;s runtime role (same role
+            name, no ExternalId). Prerequisites must already exist in that account.
+          </p>
+          {typedError ? (
+            <p className="mt-1 text-sm text-chip-amber" role="status">
+              {typedError}
+            </p>
+          ) : null}
+        </div>
       </section>
 
       <div className="grid gap-6 lg:grid-cols-2">

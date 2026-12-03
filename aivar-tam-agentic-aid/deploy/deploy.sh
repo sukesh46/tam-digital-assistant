@@ -32,6 +32,7 @@ MODEL_ID="${MODEL_ID:-apac.amazon.nova-micro-v1:0}"
 MODEL_REGION="${MODEL_REGION:-$REGION}"
 CODE_PROTOCOL="${CODE_PROTOCOL:-fenced}"
 DECK_PREFER_FALLBACK="${DECK_PREFER_FALLBACK:-1}"
+ALLOW_TYPED_MEMBER_ACCOUNTS="${ALLOW_TYPED_MEMBER_ACCOUNTS:-1}"
 
 prompt() {
   local msg="$1"
@@ -115,6 +116,7 @@ aws cloudformation deploy --profile "$PROFILE" --region "$REGION" \
     "DispatcherLambdaKey=${DISPATCHER_KEY}" \
     "ModelId=${MODEL_ID}" "ModelRegion=${MODEL_REGION}" \
     "CodeProtocol=${CODE_PROTOCOL}" "DeckPreferFallback=${DECK_PREFER_FALLBACK}" \
+    "AllowTypedMemberAccounts=${ALLOW_TYPED_MEMBER_ACCOUNTS}" \
     "ExecutionMode=${EXECUTION_MODE:-threads}"
 
 echo "==> patch readonly trust (operator + runtime-role)"

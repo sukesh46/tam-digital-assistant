@@ -57,6 +57,9 @@ class Settings:
     SUPPORT_REGION: str
     TRUSTED_ADVISOR_REGION: str
     DECK_PREFER_FALLBACK: str
+    # TEST ONLY: when "1", API accepts 12-digit member IDs not listed in the
+    # portfolio (cross-account collect). Keep "0" for real multi-TAM deploys.
+    ALLOW_TYPED_MEMBER_ACCOUNTS: str
 
 
 def load_settings() -> Settings:
@@ -128,6 +131,7 @@ def load_settings() -> Settings:
         # "1" = prefer deterministic fallback snippets (useful while Nova Micro
         # tool-calling is unreliable). Override to "0" for the model path.
         DECK_PREFER_FALLBACK=os.getenv("DECK_PREFER_FALLBACK", "1"),
+        ALLOW_TYPED_MEMBER_ACCOUNTS=os.getenv("ALLOW_TYPED_MEMBER_ACCOUNTS", "0"),
     )
 
 

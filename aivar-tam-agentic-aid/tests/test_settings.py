@@ -43,6 +43,7 @@ _ENV_KEYS = (
     "AGENT_RUNTIME_ARN",
     "COLLECT_STATE_MACHINE_ARN",
     "DECK_PREFER_FALLBACK",
+    "ALLOW_TYPED_MEMBER_ACCOUNTS",
 )
 
 
@@ -85,6 +86,7 @@ def test_v2_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.AGENT_RUNTIME_ARN == ""
     assert s.CUSTOMERS_TABLE == ""
     assert s.DECK_PREFER_FALLBACK == "1"
+    assert s.ALLOW_TYPED_MEMBER_ACCOUNTS == "0"
 
 
 def test_env_overrides_model_and_execution(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -125,6 +127,8 @@ def test_no_other_module_reads_os_environ_directly() -> None:
         "skills/",
         "docs/",
         "scripts/secret_scan.py",
+        ".venv/",
+        "venv/",
     )
     for path in ROOT.rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()
@@ -132,7 +136,7 @@ def test_no_other_module_reads_os_environ_directly() -> None:
             continue
         if any(rel.startswith(p) for p in skip_prefixes):
             continue
-        if "/__pycache__/" in rel or rel.endswith(".pyc"):
+        if "/__pycache__/" in rel or "/site-packages/" in rel or rel.endswith(".pyc"):
             continue
         text = path.read_text(encoding="utf-8")
         if "os.environ" in text or "os.getenv(" in text:
@@ -154,6 +158,7 @@ def test_env_example_documents_v2_knobs() -> None:
         "MAX_MONTHS",
         "DEFAULT_TAM_ID",
         "EXTERNAL_ID_PARAM_PREFIX",
+        "ALLOW_TYPED_MEMBER_ACCOUNTS",
     ):
         assert key in text, key
     assert "AWS_ACCESS_KEY_ID" not in text

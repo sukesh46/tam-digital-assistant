@@ -162,6 +162,29 @@ def test_member_outside_customer_portfolio() -> None:
     assert "999999999999" in str(exc.value)
 
 
+def test_typed_member_allowed_when_flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    import backend.api.validate as validate_mod
+
+    base = validate_mod.load_settings()
+    monkeypatch.setattr(
+        validate_mod,
+        "load_settings",
+        lambda: replace(base, ALLOW_TYPED_MEMBER_ACCOUNTS="1"),
+    )
+    out = validate_mod.validate_job_payload(
+        customer_id="cust-acme",
+        management_id=None,
+        member_account_ids=["999999999999"],
+        period_start="2026-07",
+        period_end="2026-09",
+        customer_name="Acme",
+        customers=[ACME],
+    )
+    assert out["member_account_ids"] == ["999999999999"]
+
+
 def test_management_must_match_customer_management_id() -> None:
     with pytest.raises(ValidationError, match="management") as exc:
         validate_job_payload(

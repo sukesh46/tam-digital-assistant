@@ -166,12 +166,16 @@ def validate_job_payload(
                 offending_ids=other_customer_hits,
                 code="mixed_customers",
             )
-        raise ValidationError(
-            f"account IDs outside portfolio: {', '.join(outside)}",
-            http_status=403,
-            offending_ids=outside,
-            code="member_not_in_portfolio",
-        )
+        # TEST ONLY: allow unknown 12-digit members when the flag is on so a
+        # cross-account read-only role can be exercised without reseeding DDB.
+        allow_typed = settings.ALLOW_TYPED_MEMBER_ACCOUNTS == "1"
+        if not allow_typed:
+            raise ValidationError(
+                f"account IDs outside portfolio: {', '.join(outside)}",
+                http_status=403,
+                offending_ids=outside,
+                code="member_not_in_portfolio",
+            )
 
     name = _CTRL.sub("", (customer_name or "").strip())
     if not name or len(name) > 80:
