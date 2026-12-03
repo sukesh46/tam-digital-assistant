@@ -1,4 +1,4 @@
-"""Inventory collector (per account × region). Bounded fan-out."""
+"""Inventory collector (per account × region). Full region scan; no silent truncation."""
 
 from __future__ import annotations
 
@@ -7,8 +7,12 @@ from typing import Any, Callable
 
 from botocore.exceptions import ClientError
 
+from agent.pipeline.collectors import contracts as C
 from agent.pipeline.collectors import reasons
+from agent.pipeline.collectors.aws_calls import make_client, paginate
 from agent.pipeline.collectors.base import Result, guarded
+from agent.pipeline.collectors.regions import enabled_regions
+from config.settings import load_settings
 
 SessionFactory = Callable[[str], Any]  # account_id -> boto3 Session
 
@@ -19,36 +23,41 @@ def collect_inventory(
     account_ids: list[str],
     home_region: str,
     max_workers: int = 6,
-    max_regions: int = 4,
+    region_concurrency: int | None = None,
 ) -> Result:
+    settings = load_settings()
+    # PER_ACCOUNT_REGION_CAP is concurrency only — never a scope limit (D3).
+    region_workers = region_concurrency or settings.PER_ACCOUNT_REGION_CAP
     per_account: dict[str, str] = {}
     ec2_rows: list[list[str]] = []
     data_rows: list[list[str]] = []
+    any_truncated = False
 
-    def _for_account(account_id: str) -> tuple[str, str, list[list[str]], list[list[str]]]:
+    def _for_account(account_id: str) -> tuple[str, str, list[list[str]], list[list[str]], bool]:
         def _run() -> dict[str, Any]:
             session = session_factory(account_id)
-            ec2_global = session.client("ec2", region_name=home_region)
-            regions_resp = ec2_global.describe_regions(AllRegions=False)
-            region_names = [
-                r["RegionName"]
-                for r in regions_resp.get("Regions") or []
-                if r.get("OptInStatus") in (None, "opt-in-not-required", "opted-in")
-            ][:max_regions] or [home_region]
-
+            region_names = enabled_regions(session, home_region=home_region)
             local_ec2: list[list[str]] = []
             local_data: list[list[str]] = []
+            truncated = False
 
-            def _region_work(region: str) -> tuple[list[list[str]], list[list[str]]]:
+            def _region_work(region: str) -> tuple[list[list[str]], list[list[str]], bool]:
                 rows_e: list[list[str]] = []
                 rows_d: list[list[str]] = []
+                region_truncated = False
                 try:
-                    ec2 = session.client("ec2", region_name=region)
-                    rds = session.client("rds", region_name=region)
-                    eks = session.client("eks", region_name=region)
-                    cache = session.client("elasticache", region_name=region)
-                    reservations = ec2.describe_instances().get("Reservations") or []
-                    for res in reservations:
+                    ec2 = make_client(session, "ec2", region_name=region)
+                    rds = make_client(session, "rds", region_name=region)
+                    eks = make_client(session, "eks", region_name=region)
+                    cache = make_client(session, "elasticache", region_name=region)
+
+                    ec2_page = paginate(
+                        ec2,
+                        "describe_instances",
+                        result_key=C.EC2_INSTANCES_RESULT,
+                    )
+                    region_truncated = region_truncated or ec2_page.truncated
+                    for res in ec2_page.items:
                         for inst in res.get("Instances") or []:
                             rows_e.append(
                                 [
@@ -59,7 +68,14 @@ def collect_inventory(
                                     str(inst.get("State", {}).get("Name") or ""),
                                 ]
                             )
-                    for db in rds.describe_db_instances().get("DBInstances") or []:
+
+                    rds_page = paginate(
+                        rds,
+                        "describe_db_instances",
+                        result_key=C.RDS_INSTANCES_RESULT,
+                    )
+                    region_truncated = region_truncated or rds_page.truncated
+                    for db in rds_page.items:
                         rows_d.append(
                             [
                                 account_id,
@@ -69,7 +85,14 @@ def collect_inventory(
                                 str(db.get("DBInstanceClass") or ""),
                             ]
                         )
-                    for cluster in rds.describe_db_clusters().get("DBClusters") or []:
+
+                    cluster_page = paginate(
+                        rds,
+                        "describe_db_clusters",
+                        result_key=C.RDS_CLUSTERS_RESULT,
+                    )
+                    region_truncated = region_truncated or cluster_page.truncated
+                    for cluster in cluster_page.items:
                         rows_d.append(
                             [
                                 account_id,
@@ -79,7 +102,14 @@ def collect_inventory(
                                 str(cluster.get("Engine") or ""),
                             ]
                         )
-                    for name in eks.list_clusters().get("clusters") or []:
+
+                    eks_page = paginate(
+                        eks,
+                        "list_clusters",
+                        result_key=C.EKS_CLUSTERS_RESULT,
+                    )
+                    region_truncated = region_truncated or eks_page.truncated
+                    for name in eks_page.items:
                         desc = eks.describe_cluster(name=name).get("cluster") or {}
                         rows_d.append(
                             [
@@ -90,7 +120,14 @@ def collect_inventory(
                                 str(desc.get("version") or ""),
                             ]
                         )
-                    for c in cache.describe_cache_clusters().get("CacheClusters") or []:
+
+                    cache_page = paginate(
+                        cache,
+                        "describe_cache_clusters",
+                        result_key=C.CACHE_CLUSTERS_RESULT,
+                    )
+                    region_truncated = region_truncated or cache_page.truncated
+                    for c in cache_page.items:
                         rows_d.append(
                             [
                                 account_id,
@@ -103,17 +140,18 @@ def collect_inventory(
                 except ClientError as exc:
                     code = (exc.response or {}).get("Error", {}).get("Code")
                     if code in {"OptInRequired", "AuthFailure", "UnauthorizedOperation"}:
-                        return rows_e, rows_d
+                        return rows_e, rows_d, region_truncated
                     raise
-                return rows_e, rows_d
+                return rows_e, rows_d, region_truncated
 
-            with ThreadPoolExecutor(max_workers=min(max_regions, 4)) as pool:
+            with ThreadPoolExecutor(max_workers=min(region_workers, max(1, len(region_names)))) as pool:
                 futs = [pool.submit(_region_work, r) for r in region_names]
                 for fut in as_completed(futs):
-                    e, d = fut.result()
+                    e, d, t = fut.result()
                     local_ec2.extend(e)
                     local_data.extend(d)
-            return {"ec2": local_ec2, "data": local_data}
+                    truncated = truncated or t
+            return {"ec2": local_ec2, "data": local_data, "truncated": truncated}
 
         result = guarded("inventory", reasons.INVENTORY_HOW, _run)
         if result.status == "ok":
@@ -122,28 +160,31 @@ def collect_inventory(
                 "ok",
                 list((result.data or {}).get("ec2") or []),
                 list((result.data or {}).get("data") or []),
+                bool((result.data or {}).get("truncated")),
             )
         if result.status == "insufficient":
-            return account_id, "not_enabled", [], []
+            return account_id, "not_enabled", [], [], False
         if result.status == "denied":
-            return account_id, "denied", [], []
-        return account_id, "error", [], []
+            return account_id, "denied", [], [], False
+        return account_id, "error", [], [], False
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futs = [pool.submit(_for_account, a) for a in account_ids]
         for fut in as_completed(futs):
-            aid, status, e, d = fut.result()
+            aid, status, e, d, trunc = fut.result()
             per_account[aid] = status
             ec2_rows.extend(e)
             data_rows.extend(d)
+            any_truncated = any_truncated or trunc
 
     if any(v == "ok" for v in per_account.values()):
         return Result(
             status="ok",
             data={
-                "ec2_rows": ec2_rows[:12],
-                "data_rows": data_rows[:12],
+                "ec2_rows": ec2_rows,
+                "data_rows": data_rows,
                 "per_account_status": per_account,
+                "truncated": any_truncated,
             },
             per_account=per_account,
         )

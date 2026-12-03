@@ -108,6 +108,29 @@ def test_slide_data_includes_facts_and_profile() -> None:
     assert model.cost.profile.period_points == 3
 
 
+def test_every_ok_section_has_facts() -> None:
+    raw = _load("raw_all_ok.json")
+    slide = build_slide_data(
+        raw,
+        customer_name="Acme",
+        account_ids=["111122223333"],
+        period_start="2026-07-01",
+        period_end="2026-09-30",
+    )
+    model = SlideData.model_validate(slide)
+    for section in (
+        model.cost,
+        model.commitments,
+        model.optimization,
+        model.inventory,
+        model.trusted_advisor,
+        model.security,
+        model.support,
+        model.coverage,
+    ):
+        assert section.facts, f"{section} missing facts"
+
+
 def test_top_services_bucket_other() -> None:
     raw = _load("raw_all_ok.json")
     # Inject many services

@@ -46,6 +46,8 @@ class Settings:
     THREAD_POOL_WORKERS: int
     PER_ACCOUNT_REGION_CAP: int
     COLLECT_DEADLINE_SECONDS: int
+    COLLECT_MAX_PAGES: int
+    IAM_REPORT_DEADLINE_SECONDS: int
     MAX_MONTHS: int
     DEFAULT_TAM_ID: str
     OWNER_TAG: str
@@ -62,6 +64,9 @@ class Settings:
     SUPPORT_REGION: str
     TRUSTED_ADVISOR_REGION: str
     DECK_PREFER_FALLBACK: str
+    # TODO(input-needed): gateway URL/key — placeholders until supplied.
+    AI_GATEWAY_BASE_URL: str
+    AI_GATEWAY_API_KEY: str
 
     @property
     def display_model_id(self) -> str:
@@ -132,6 +137,14 @@ def load_settings() -> Settings:
             "COLLECT_DEADLINE_SECONDS",
             os.getenv("COLLECT_DEADLINE_SECONDS", "600"),
         ),
+        COLLECT_MAX_PAGES=_positive_int(
+            "COLLECT_MAX_PAGES",
+            os.getenv("COLLECT_MAX_PAGES", "100"),
+        ),
+        IAM_REPORT_DEADLINE_SECONDS=_positive_int(
+            "IAM_REPORT_DEADLINE_SECONDS",
+            os.getenv("IAM_REPORT_DEADLINE_SECONDS", "60"),
+        ),
         MAX_MONTHS=_positive_int("MAX_MONTHS", os.getenv("MAX_MONTHS", "12")),
         DEFAULT_TAM_ID=os.getenv("DEFAULT_TAM_ID", "tam-test-001"),
         OWNER_TAG=os.getenv("OWNER_TAG", "Sukesh"),
@@ -153,6 +166,11 @@ def load_settings() -> Settings:
         # "1" = prefer deterministic fallback snippets (useful while Nova Micro
         # tool-calling is unreliable). Override to "0" for the model path.
         DECK_PREFER_FALLBACK=os.getenv("DECK_PREFER_FALLBACK", "1"),
+        # TODO(input-needed): replace placeholders when gateway URL/key are supplied.
+        AI_GATEWAY_BASE_URL=os.getenv(
+            "AI_GATEWAY_BASE_URL", "https://PLACEHOLDER-ai-gateway.example"
+        ),
+        AI_GATEWAY_API_KEY=os.getenv("AI_GATEWAY_API_KEY", "PLACEHOLDER_AI_GATEWAY_KEY"),
     )
 
 

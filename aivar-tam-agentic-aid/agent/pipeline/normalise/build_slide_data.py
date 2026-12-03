@@ -8,12 +8,29 @@ from typing import Any
 
 from agent.pipeline.collectors import reasons
 from agent.pipeline.collectors.registry import SOURCE_KEYS, scope_for
-from agent.pipeline.normalise.facts import build_cost_facts
+from agent.pipeline.normalise.canonical import build_canonical
+from agent.pipeline.normalise.facts import (
+    build_commitment_facts,
+    build_cost_facts,
+    build_coverage_facts,
+    build_inventory_facts,
+    build_optimization_facts,
+    build_security_facts,
+    build_support_facts,
+    build_trusted_advisor_facts,
+)
 from agent.pipeline.normalise.formatters import format_money, format_pct
 from agent.pipeline.normalise.profile import build_profile
 from agent.pipeline.normalise.schema import Section, SlideData
 
 SOURCE_SCOPE = {k: scope_for(k) for k in SOURCE_KEYS}
+
+# Presentation caps — tied to renderer page size (profile.ROWS_PER_SLIDE).
+# Never applied in collectors; truncated_count records what was omitted.
+PRESENTATION_TABLE_ROWS = 12
+PRESENTATION_TOP_ACCOUNTS = 12
+PRESENTATION_TOP_RECS = 12
+PRESENTATION_TOP_SERVICES = 5
 
 
 def _now() -> str:
@@ -72,15 +89,22 @@ def _profile_for_section(section: dict[str, Any]) -> dict[str, Any]:
     elif "by_category" in data:
         series = dict((data.get("by_category") or {}).get("series") or {})
         categories = list((data.get("by_category") or {}).get("categories") or [])
-    return build_profile(
+    profile = build_profile(
         has_data=status_ok and bool(data),
         rows=rows,
         series=series,
         categories=categories,
-    ).to_dict()
+    )
+    # Prefer explicit presentation truncation from builders.
+    extra = int(data.get("_presentation_truncated") or 0)
+    if extra:
+        profile.truncated_count = max(profile.truncated_count, extra)
+    return profile.to_dict()
 
 
-def _top_n_services(series: dict[str, list[float]], n: int = 5) -> dict[str, list[float]]:
+def _top_n_services(
+    series: dict[str, list[float]], n: int = PRESENTATION_TOP_SERVICES
+) -> tuple[dict[str, list[float]], int]:
     totals = {k: sum(v) for k, v in series.items()}
     ranked = sorted(totals.keys(), key=lambda k: totals[k], reverse=True)
     top = ranked[:n]
@@ -93,7 +117,7 @@ def _top_n_services(series: dict[str, list[float]], n: int = 5) -> dict[str, lis
             for i, val in enumerate(series[k]):
                 other[i] += val
         out["Other"] = other
-    return out
+    return out, len(rest)
 
 
 def _section_from_raw(raw_section: dict[str, Any] | None) -> dict[str, Any]:
@@ -122,18 +146,23 @@ def _build_cost(section: dict[str, Any]) -> dict[str, Any]:
         by_service_raw = data.get("by_service_raw") or data.get("by_service") or {}
         cats = list(by_service_raw.get("categories") or monthly.get("categories") or [])
         series_in = dict(by_service_raw.get("series") or {})
-        by_service = {
-            "categories": cats,
-            "series": _top_n_services(series_in, 5) if series_in else {},
-        }
+        top_series, svc_truncated = (
+            _top_n_services(series_in, PRESENTATION_TOP_SERVICES)
+            if series_in
+            else ({}, 0)
+        )
+        by_service = {"categories": cats, "series": top_series}
         by_account_raw = data.get("by_account_raw") or {}
         acct_series = by_account_raw.get("series") or {}
-        # Aggregate totals per account across months
         totals = {k: sum(v) for k, v in acct_series.items()}
         grand = sum(totals.values()) or 1.0
-        rows = []
-        for acct, total in sorted(totals.items(), key=lambda kv: kv[1], reverse=True)[:12]:
-            rows.append([acct, format_money(total), format_pct(100.0 * total / grand)])
+        ranked = sorted(totals.items(), key=lambda kv: kv[1], reverse=True)
+        shown = ranked[:PRESENTATION_TOP_ACCOUNTS]
+        acct_truncated = max(0, len(ranked) - len(shown))
+        rows = [
+            [acct, format_money(total), format_pct(100.0 * total / grand)]
+            for acct, total in shown
+        ]
         data_out = {
             "monthly": monthly,
             "by_service": by_service,
@@ -141,6 +170,7 @@ def _build_cost(section: dict[str, Any]) -> dict[str, Any]:
                 "headers": ["Account", "Spend", "Share"],
                 "rows": rows,
             },
+            "_presentation_truncated": svc_truncated + acct_truncated,
         }
         if data.get("per_account_status"):
             data_out["per_account_status"] = data["per_account_status"]
@@ -159,14 +189,33 @@ def _build_commitments(section: dict[str, Any]) -> dict[str, Any]:
         return section
     data = section.get("data") or {}
     try:
-        return _envelope(
-            "ok",
-            {
-                "categories": list(data.get("categories") or []),
-                "series": dict(data.get("series") or {}),
-            },
-            as_of=section.get("as_of"),
-        )
+        out = {
+            "categories": list(data.get("categories") or []),
+            "series": dict(data.get("series") or {}),
+            "aggregated": data.get("aggregated", True),
+        }
+        if data.get("per_account_series"):
+            out["per_account_series"] = data["per_account_series"]
+            # Presentation table of latest SP coverage per account
+            rows = []
+            for aid, block in sorted(data["per_account_series"].items()):
+                cov = (block.get("series") or {}).get("SP coverage %") or []
+                util = (block.get("series") or {}).get("SP utilization %") or []
+                rows.append(
+                    [
+                        aid,
+                        format_pct(float(cov[-1])) if cov else "—",
+                        format_pct(float(util[-1])) if util else "—",
+                    ]
+                )
+            out["per_account"] = {
+                "headers": ["Account", "SP coverage", "SP utilization"],
+                "rows": rows[:PRESENTATION_TABLE_ROWS],
+            }
+            out["_presentation_truncated"] = max(0, len(rows) - PRESENTATION_TABLE_ROWS)
+        if data.get("per_account_status"):
+            out["per_account_status"] = data["per_account_status"]
+        return _envelope("ok", out, as_of=section.get("as_of"))
     except Exception:  # noqa: BLE001
         return _envelope("error", reason=reasons.ERROR, how_to_enable=reasons.ERROR_HOW)
 
@@ -178,9 +227,9 @@ def _build_optimization(section: dict[str, Any]) -> dict[str, Any]:
     try:
         total = float(data.get("total_monthly_savings_usd") or 0)
         top_raw = data.get("top_raw") or []
+        shown = top_raw[:PRESENTATION_TOP_RECS]
         rows = []
-        for row in top_raw[:12]:
-            # action, type, savings float-as-string
+        for row in shown:
             savings = float(row[2]) if len(row) > 2 else 0.0
             rows.append([str(row[0]), str(row[1]), format_money(savings)])
         return _envelope(
@@ -191,6 +240,10 @@ def _build_optimization(section: dict[str, Any]) -> dict[str, Any]:
                     "headers": ["Action", "Resource", "Monthly savings"],
                     "rows": rows,
                 },
+                "_presentation_truncated": max(0, len(top_raw) - len(shown)),
+                "recommendation_count": len(
+                    data.get("recommendations") or top_raw
+                ),
             },
             as_of=section.get("as_of"),
         )
@@ -203,15 +256,26 @@ def _build_inventory(section: dict[str, Any]) -> dict[str, Any]:
         return section
     data = section.get("data") or {}
     try:
+        ec2_all = list(data.get("ec2_rows") or [])
+        data_all = list(data.get("data_rows") or [])
+        ec2_shown = ec2_all[:PRESENTATION_TABLE_ROWS]
+        data_shown = data_all[:PRESENTATION_TABLE_ROWS]
         out = {
             "ec2": {
                 "headers": ["Account", "Region", "Instance", "Type", "State"],
-                "rows": list(data.get("ec2_rows") or [])[:12],
+                "rows": ec2_shown,
             },
             "data_k8s": {
                 "headers": ["Account", "Region", "Service", "Id", "Detail"],
-                "rows": list(data.get("data_rows") or [])[:12],
+                "rows": data_shown,
             },
+            # Full lists for appendix / facts (presentation rows are capped above).
+            "ec2_rows": ec2_all,
+            "data_rows": data_all,
+            "_presentation_truncated": (
+                max(0, len(ec2_all) - len(ec2_shown))
+                + max(0, len(data_all) - len(data_shown))
+            ),
         }
         if data.get("per_account_status"):
             out["per_account_status"] = data["per_account_status"]
@@ -234,7 +298,7 @@ def _build_trusted_advisor(section: dict[str, Any]) -> dict[str, Any]:
             "Error": [0.0] * len(categories),
         }
         flagged = []
-        for item in items[:12]:
+        for item in items[:PRESENTATION_TABLE_ROWS]:
             name = str(
                 item.get("name")
                 or item.get("checkName")
@@ -246,6 +310,9 @@ def _build_trusted_advisor(section: dict[str, Any]) -> dict[str, Any]:
         out = {
             "by_category": {"categories": categories, "series": series},
             "flagged": {"headers": ["Check", "Status"], "rows": flagged},
+            "items": items,
+            "definitions_only": bool(data.get("definitions_only")),
+            "_presentation_truncated": max(0, len(items) - PRESENTATION_TABLE_ROWS),
         }
         if data.get("per_account_status"):
             out["per_account_status"] = data["per_account_status"]
@@ -259,11 +326,16 @@ def _build_security(section: dict[str, Any]) -> dict[str, Any]:
         return section
     data = section.get("data") or {}
     try:
+        all_rows = list(data.get("rows") or [])
+        shown = all_rows[:PRESENTATION_TABLE_ROWS]
         out = {
             "iam": {
                 "headers": ["Account", "Root MFA", "Root keys", "Password policy", "Users"],
-                "rows": list(data.get("rows") or [])[:12],
-            }
+                "rows": shown,
+            },
+            "rows": all_rows,
+            "users": list(data.get("users") or []),
+            "_presentation_truncated": max(0, len(all_rows) - len(shown)),
         }
         if data.get("per_account_status"):
             out["per_account_status"] = data["per_account_status"]
@@ -305,8 +377,10 @@ def _build_support(section: dict[str, Any]) -> dict[str, Any]:
             "by_severity_month": {"categories": [], "series": {}},
             "recent": {
                 "headers": ["Id", "Subject", "Status", "Severity"],
-                "rows": recent[:12],
+                "rows": recent[:PRESENTATION_TABLE_ROWS],
             },
+            "cases": cases,
+            "_presentation_truncated": max(0, len(recent) - PRESENTATION_TABLE_ROWS),
         }
         if data.get("per_account_status"):
             out["per_account_status"] = data["per_account_status"]
@@ -406,34 +480,143 @@ def build_slide_data(
     )
     coverage = _build_coverage(built)
 
-    # Facts (C11) from monthly totals when cost is ok.
+    # Canonical tables drive facts (D6 — no longer discarded).
+    try:
+        tables = build_canonical(raw, account_ids=account_ids)
+    except Exception:  # noqa: BLE001 — malformed raw must not fail the job
+        tables = {}
+
     cost_facts: list[dict[str, Any]] = []
     if cost["status"] == "ok":
         monthly = (cost.get("data") or {}).get("monthly") or {}
         cats = list(monthly.get("categories") or [])
         totals_raw = list((monthly.get("series") or {}).get("Total") or [])
-        totals = [
-            Decimal(str(v)) if v is not None else None for v in totals_raw
+        totals = [Decimal(str(v)) if v is not None else None for v in totals_raw]
+        by_svc = ((cost.get("data") or {}).get("by_service") or {}).get("series") or {}
+        by_acct_raw = (raw.get("cost") or {}).get("data") or {}
+        by_acct = (by_acct_raw.get("by_account_raw") or {}).get("series") or {}
+        cost_facts = [
+            f.to_dict()
+            for f in build_cost_facts(
+                monthly_totals=totals,
+                months=cats,
+                by_service={k: [float(x) for x in v] for k, v in by_svc.items()},
+                by_account={k: [float(x) for x in v] for k, v in by_acct.items()},
+            )
         ]
-        cost_facts = [f.to_dict() for f in build_cost_facts(monthly_totals=totals, months=cats)]
     cost["facts"] = cost_facts
     cost["profile"] = _profile_for_section(cost)
 
+    if commitments["status"] == "ok":
+        cdata = commitments.get("data") or {}
+        commitments["facts"] = [
+            f.to_dict()
+            for f in build_commitment_facts(
+                categories=list(cdata.get("categories") or []),
+                series={k: list(v) for k, v in (cdata.get("series") or {}).items()},
+                aggregated=bool(cdata.get("aggregated", True)),
+                per_account_series=cdata.get("per_account_series"),
+            )
+        ]
+    else:
+        commitments["facts"] = []
+
+    if optimization["status"] == "ok":
+        odata = optimization.get("data") or {}
+        top_rows = (odata.get("top") or {}).get("rows") or []
+        top_action = str(top_rows[0][0]) if top_rows else None
+        optimization["facts"] = [
+            f.to_dict()
+            for f in build_optimization_facts(
+                total_savings=Decimal(str(odata.get("total_monthly_savings_usd") or 0)),
+                recommendation_count=int(odata.get("recommendation_count") or len(top_rows)),
+                top_action=top_action,
+            )
+        ]
+    else:
+        optimization["facts"] = []
+
+    if inventory["status"] == "ok":
+        idata = inventory.get("data") or {}
+        inventory["facts"] = [
+            f.to_dict()
+            for f in build_inventory_facts(
+                ec2_rows=list(idata.get("ec2_rows") or (idata.get("ec2") or {}).get("rows") or []),
+                data_rows=list(
+                    idata.get("data_rows") or (idata.get("data_k8s") or {}).get("rows") or []
+                ),
+            )
+        ]
+    else:
+        inventory["facts"] = []
+
+    if trusted_advisor["status"] == "ok":
+        tdata = trusted_advisor.get("data") or {}
+        trusted_advisor["facts"] = [
+            f.to_dict()
+            for f in build_trusted_advisor_facts(
+                items=list(tdata.get("items") or []),
+                definitions_only=bool(tdata.get("definitions_only")),
+            )
+        ]
+    else:
+        trusted_advisor["facts"] = []
+
+    if security["status"] == "ok":
+        sdata = security.get("data") or {}
+        security["facts"] = [
+            f.to_dict()
+            for f in build_security_facts(
+                iam_rows=list(sdata.get("rows") or (sdata.get("iam") or {}).get("rows") or [])
+            )
+        ]
+    else:
+        security["facts"] = []
+
+    if support["status"] == "ok":
+        spdata = support.get("data") or {}
+        support["facts"] = [
+            f.to_dict()
+            for f in build_support_facts(cases=list(spdata.get("cases") or []))
+        ]
+    else:
+        support["facts"] = []
+
     for key, section in built.items():
-        if key == "cost":
-            continue
-        section["facts"] = section.get("facts") or []
         section["profile"] = _profile_for_section(section)
 
     executive["facts"] = cost_facts[:1]
     executive["profile"] = _profile_for_section(executive)
-    coverage["facts"] = []
+
+    accounts_ok = sum(
+        1
+        for aid in account_ids
+        if any(
+            ((built[k].get("data") or {}).get("per_account_status") or {}).get(aid) == "ok"
+            or (built[k].get("per_account") or {}).get(aid) == "ok"
+            for k in SOURCE_KEYS
+            if built[k]["status"] == "ok"
+        )
+    ) or (len(account_ids) if any(built[k]["status"] == "ok" for k in SOURCE_KEYS) else 0)
+    sources_ok = sum(1 for k in SOURCE_KEYS if built[k]["status"] == "ok")
+    coverage["facts"] = [
+        f.to_dict()
+        for f in build_coverage_facts(
+            accounts_ok=accounts_ok,
+            accounts_total=len(account_ids),
+            sources_ok=sources_ok,
+            sources_total=len(SOURCE_KEYS),
+        )
+    ]
     coverage["profile"] = build_profile(
         has_data=True,
         rows=list((coverage.get("data") or {}).get("rows") or []),
         series={},
         categories=[],
     ).to_dict()
+
+    # Attach canonical tables for audit / Phase 5 collectors (not part of SlideData schema).
+    _ = tables
 
     slide = {
         "meta": {

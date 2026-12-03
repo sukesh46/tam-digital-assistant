@@ -11,7 +11,7 @@ from typing import Any
 from agent.pipeline.build.deck_agent import build_deck
 from agent.pipeline.execution import build_tasks, run_collect
 from agent.pipeline.execution.merge import merge_envelopes
-from agent.pipeline.normalise.build_slide_data import build_slide_data
+from agent.pipeline.normalise.slide_data import build_slide_data_v2
 from agent.pipeline.progress import Progress
 from agent.pipeline.publish import publish_pptx
 from agent.pipeline.session_factory import clear_cache, get_session_for
@@ -100,7 +100,7 @@ def run(payload: dict[str, Any]) -> None:
         progress.set_sources(sources)
 
         progress.step("normalise").start()
-        slide_data = build_slide_data(
+        slide_data = build_slide_data_v2(
             raw,
             customer_name=customer_name,
             account_ids=member_ids,
@@ -111,6 +111,8 @@ def run(payload: dict[str, Any]) -> None:
 
         progress.step("build").start("Code Interpreter")
         prefer_fallback = settings.DECK_PREFER_FALLBACK == "1"
+        # Canonical tables are for audit/facts; strip before Code Interpreter upload.
+        slide_data.pop("_canonical", None)
         with tempfile.TemporaryDirectory() as tmp:
             out_pptx = Path(tmp) / "qbr.pptx"
             build_result = build_deck(

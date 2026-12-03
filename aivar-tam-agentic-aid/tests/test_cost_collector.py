@@ -11,6 +11,9 @@ class _FakeCE:
     def __init__(self) -> None:
         self.calls = 0
 
+    def can_paginate(self, _op: str) -> bool:
+        return False
+
     def get_cost_and_usage(self, **kwargs):  # noqa: ANN003
         self.calls += 1
         grouped = bool(kwargs.get("GroupBy"))

@@ -89,6 +89,23 @@ def test_throttling_exhausted_is_error() -> None:
     assert how == reasons.ERROR_HOW
 
 
+def test_limit_exceeded_exception_is_throttle() -> None:
+    status, reason, how = classify_client_error(
+        _ce("LimitExceededException", "Rate exceeded"),
+        source_key="cost",
+    )
+    assert status == "error"
+    assert reason == reasons.ERROR
+
+
+def test_request_limit_exceeded_is_throttle() -> None:
+    status, *_ = classify_client_error(
+        _ce("RequestLimitExceeded", "Request limit exceeded."),
+        source_key="inventory",
+    )
+    assert status == "error"
+
+
 def test_unknown_is_error() -> None:
     status, reason, how = classify_client_error(
         _ce("InternalError", "boom"),

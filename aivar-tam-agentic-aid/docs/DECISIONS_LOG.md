@@ -101,3 +101,17 @@ Finding: the attached skill and helpers reproduce the reference deck but do not 
 - New reference files: visual-selection.md, facts-and-insights.md. Updated: SKILL.md, python-pptx-rules.md, deck-structure.md (appendix), design-tokens.md.
 - Stress test v2 (47-row table, 9 series, 106-char title, hostile labels): issues = [] ; 47 of 47 rows kept across 6 pages; visual ratio 0.65.
 - Defects found and fixed during the stress test: timeline end labels ran off-slide; heatmap row labels measured against the wrong column width; heatmap legend landed on the last row (moved above the grid); gauge printed its series name as a title; table capacity computed from the requested row height (0.34in) instead of the rendered one (~0.42in), so the last row sat on the footer; CONTENT_RIGHT 12.6 -> 12.4 to clear the decorative bar; truncation log collapsed to one counter.
+
+## Phase 1 API contracts and pagination (2026-12-04)
+- Baseline branch: `tam-demo-1` (from `tam-member-mode`); work on `feat/phase-1`. Deploy region/stack deferred; AI gateway URL/key are placeholders in settings (`AI_GATEWAY_*`).
+- Added `collectors/contracts.py` + `tests/test_api_contracts.py` so request/response/token names are asserted against botocore models. Collectors import field names from the registry (fixes D1 SP keys: `SavingsPlansCoverages` / `NextToken`, `SavingsPlansUtilizationsByTime`).
+- Added `aws_calls.paginate` + `make_client` (adaptive retries, max_attempts=8) and `regions.enabled_regions` (full sorted scan; `PER_ACCOUNT_REGION_CAP` is concurrency only).
+- Removed silent `[:12]` from collectors; Support `includeCommunications=False` + `account_id`; COH keeps account/region/resource fields and dedupes; TA fallback marks `definitions_only`; IAM report uses exponential backoff up to `IAM_REPORT_DEADLINE_SECONDS` and parses all users.
+- New settings: `COLLECT_MAX_PAGES` (default 100), `IAM_REPORT_DEADLINE_SECONDS` (60), `AI_GATEWAY_BASE_URL` / `AI_GATEWAY_API_KEY` placeholders.
+
+## Phase 2 canonical collation and facts (2026-12-04)
+- Multi-account merge is canonical-first (`normalise/collation.py`): additive metrics sum by month; inventory/support/security/TA concatenate; Mode 1 ownership is data-driven (`MODE1_PAYER_SOURCES` / `MODE1_MEMBER_SOURCES`).
+- Ratio metrics (SP/RI %): never averaged. Mode 2 multi-account keeps `per_account_series` and emits fact `commitments.not_aggregated`.
+- Section status: `ok` if any account contributed; `per_account_status` always carried when present; presentation truncation recorded as `profile.truncated_count` via `_presentation_truncated`.
+- Facts engine extended for all seven sources + coverage; `validate_insight_numbers` accepts data-label digits and is used by `guard_insight_list` on the fallback snippet path.
+- `build_slide_data_v2` builds canonical tables (no longer discarded); orchestrator uses it.

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
+
+from agent.pipeline.normalise.facts import Fact, guard_insight_list
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,30 @@ SECTION_PLAN: tuple[SectionSpec, ...] = (
 
 def _status(slide_data: dict[str, Any], key: str) -> str:
     return str((slide_data.get(key) or {}).get("status") or "error")
+
+
+def _facts_from_section(section: dict[str, Any]) -> list[Fact]:
+    out: list[Fact] = []
+    for raw in section.get("facts") or []:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            value = raw.get("value")
+            out.append(
+                Fact(
+                    id=str(raw.get("id") or ""),
+                    text=str(raw.get("text") or ""),
+                    value=None if value in (None, "") else Decimal(str(value)),
+                    unit=str(raw.get("unit") or ""),
+                    direction=raw.get("direction") or "none",  # type: ignore[arg-type]
+                    source=str(raw.get("source") or ""),
+                    severity=raw.get("severity") or "info",  # type: ignore[arg-type]
+                    accounts=tuple(raw.get("accounts") or ()),
+                )
+            )
+        except Exception:  # noqa: BLE001
+            continue
+    return out
 
 
 def expected_slides_for(section_key: str, slide_data: dict[str, Any]) -> int:
@@ -167,10 +194,15 @@ def fallback_snippet(section_key: str, slide_data: dict[str, Any]) -> str:
                     f"{data.get('sources_ok', 0)}/{data.get('sources_total', 7)}",
                 ),
             ]
+            insights = guard_insight_list(
+                [
+                    "Figures come only from collected sources.",
+                    "Unavailable sources are listed on the coverage slide.",
+                ],
+                _facts_from_section(exe),
+            )
             lines.append(
-                f"slide_kpi_with_insights('Executive summary', {kpis!r}, "
-                "['Figures come only from collected sources.',"
-                "'Unavailable sources are listed on the coverage slide.'])"
+                f"slide_kpi_with_insights('Executive summary', {kpis!r}, {insights!r})"
             )
         else:
             lines.append(_insuff("Executive summary", "executive", exe))

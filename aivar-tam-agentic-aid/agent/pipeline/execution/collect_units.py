@@ -10,6 +10,7 @@ from typing import Any
 
 import boto3
 
+from agent.pipeline.collectors.aws_calls import make_client
 from agent.pipeline.collectors.commitments import collect_commitments
 from agent.pipeline.collectors.cost_explorer import collect_cost
 from agent.pipeline.collectors.cost_opt_hub import collect_optimization
@@ -87,24 +88,26 @@ def collect_account(
     session.client("sts", region_name=settings.AWS_REGION).get_caller_identity()
 
     def ce():
-        return session.client("ce", region_name=settings.CE_REGION)
+        return make_client(session, "ce", region_name=settings.CE_REGION)
 
     def sp():
-        return session.client("savingsplans", region_name=settings.CE_REGION)
+        return make_client(session, "savingsplans", region_name=settings.CE_REGION)
 
     def coh():
-        return session.client("cost-optimization-hub", region_name=settings.COH_REGION)
+        return make_client(
+            session, "cost-optimization-hub", region_name=settings.COH_REGION
+        )
 
     def support(_aid: str):
-        return session.client("support", region_name=settings.SUPPORT_REGION)
+        return make_client(session, "support", region_name=settings.SUPPORT_REGION)
 
     def ta(_aid: str):
-        return session.client(
-            "trustedadvisor", region_name=settings.TRUSTED_ADVISOR_REGION
+        return make_client(
+            session, "trustedadvisor", region_name=settings.TRUSTED_ADVISOR_REGION
         )
 
     def iam(_aid: str):
-        return session.client("iam", region_name=settings.AWS_REGION)
+        return make_client(session, "iam", region_name=settings.AWS_REGION)
 
     sources = {
         "cost": _to_dict(
@@ -178,13 +181,15 @@ def collect_payer(
     session.client("sts", region_name=settings.AWS_REGION).get_caller_identity()
 
     def ce():
-        return session.client("ce", region_name=settings.CE_REGION)
+        return make_client(session, "ce", region_name=settings.CE_REGION)
 
     def sp():
-        return session.client("savingsplans", region_name=settings.CE_REGION)
+        return make_client(session, "savingsplans", region_name=settings.CE_REGION)
 
     def coh():
-        return session.client("cost-optimization-hub", region_name=settings.COH_REGION)
+        return make_client(
+            session, "cost-optimization-hub", region_name=settings.COH_REGION
+        )
 
     accounts = list(member_ids) or [management_id]
     sources = {

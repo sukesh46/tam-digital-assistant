@@ -11,22 +11,39 @@ from botocore.exceptions import ClientError
 
 from agent.pipeline.collectors import reasons
 from agent.pipeline.collectors.base import Result, guarded
+from config.settings import load_settings
 
 ClientFactory = Callable[[str], Any]
+SleepFn = Callable[[float], None]
 
 
 def collect_security(
     *,
     client_factory: ClientFactory,
     account_ids: list[str],
-    poll_attempts: int = 8,
+    sleep_fn: SleepFn | None = None,
+    deadline_seconds: float | None = None,
 ) -> Result:
+    settings = load_settings()
+    sleep = sleep_fn or time.sleep
+    deadline = (
+        deadline_seconds
+        if deadline_seconds is not None
+        else float(settings.IAM_REPORT_DEADLINE_SECONDS)
+    )
     per_account: dict[str, str] = {}
     rows: list[list[str]] = []
+    users: list[dict[str, Any]] = []
 
     for account_id in account_ids:
         def _run(aid: str = account_id) -> dict[str, Any]:
             iam = client_factory(aid)
+            # Kick off report generation first (async), then other IAM work.
+            try:
+                iam.generate_credential_report()
+            except ClientError:
+                pass
+
             summary = iam.get_account_summary().get("SummaryMap") or {}
             password_policy = "present"
             try:
@@ -37,13 +54,12 @@ def collect_security(
                     password_policy = "missing"
                 else:
                     raise
-            # Credential report
-            try:
-                iam.generate_credential_report()
-            except ClientError:
-                pass
+
             report_csv = ""
-            for _ in range(poll_attempts):
+            # Exponential backoff up to deadline (injectable sleep for tests).
+            delay = 0.05
+            elapsed = 0.0
+            while elapsed <= deadline:
                 try:
                     resp = iam.get_credential_report()
                     content = resp.get("Content") or b""
@@ -55,17 +71,35 @@ def collect_security(
                 except ClientError as exc:
                     code = (exc.response or {}).get("Error", {}).get("Code")
                     if code in {"ReportInProgress", "CredentialReportNotReady"}:
-                        time.sleep(0.05)
+                        sleep(delay)
+                        elapsed += delay
+                        delay = min(delay * 2, 5.0)
                         continue
                     raise
+
             root_mfa = str(summary.get("AccountMFAEnabled", "—"))
             root_keys = "unknown"
+            parsed_users: list[dict[str, Any]] = []
             if report_csv:
                 reader = csv.DictReader(io.StringIO(report_csv))
                 for row in reader:
-                    if row.get("user") == "<root_account>":
+                    user_name = row.get("user") or ""
+                    entry = {
+                        "account_id": aid,
+                        "user": user_name,
+                        "mfa_active": row.get("mfa_active"),
+                        "access_key_1_active": row.get("access_key_1_active"),
+                        "access_key_1_last_rotated": row.get("access_key_1_last_rotated"),
+                        "access_key_2_active": row.get("access_key_2_active"),
+                        "access_key_2_last_rotated": row.get("access_key_2_last_rotated"),
+                        "password_enabled": row.get("password_enabled"),
+                        "password_last_used": row.get("password_last_used"),
+                        # Docs: report lists only the first two keys per user.
+                    }
+                    parsed_users.append(entry)
+                    if user_name == "<root_account>":
                         root_keys = str(row.get("access_key_1_active") or "—")
-                        break
+
             return {
                 "row": [
                     aid,
@@ -73,13 +107,15 @@ def collect_security(
                     root_keys,
                     password_policy,
                     str(summary.get("Users", "—")),
-                ]
+                ],
+                "users": parsed_users,
             }
 
         result = guarded("security", reasons.SECURITY_HOW, _run)
         if result.status == "ok":
             per_account[account_id] = "ok"
             rows.append((result.data or {}).get("row") or [account_id])
+            users.extend((result.data or {}).get("users") or [])
         elif result.status == "insufficient":
             per_account[account_id] = "not_enabled"
         elif result.status == "denied":
@@ -90,7 +126,11 @@ def collect_security(
     if any(v == "ok" for v in per_account.values()):
         return Result(
             status="ok",
-            data={"rows": rows[:12], "per_account_status": per_account},
+            data={
+                "rows": rows,
+                "users": users,
+                "per_account_status": per_account,
+            },
             per_account=per_account,
         )
     if all(v == "not_enabled" for v in per_account.values()):

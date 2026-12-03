@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from agent.pipeline.execution import build_tasks
-from agent.pipeline.execution.merge import _merge_source
+from agent.pipeline.normalise.collation import merge_source_parts
 from backend.dispatcher.handler import _session_id
 
 
@@ -24,21 +24,23 @@ def test_build_tasks_mode1_payer_plus_members() -> None:
 
 
 def test_merge_source_single() -> None:
-    members = [
-        {
-            "sources": {
-                "cost": {
-                    "status": "ok",
-                    "reason": "",
-                    "data": {"x": 1},
-                    "per_account": {},
-                }
+    out = merge_source_parts(
+        "cost",
+        [
+            {
+                "status": "ok",
+                "reason": "",
+                "data": {
+                    "monthly": {"categories": ["2026-01"], "series": {"Total": [1.0]}},
+                    "by_service_raw": {"categories": ["2026-01"], "series": {}},
+                    "by_account_raw": {"categories": ["2026-01"], "series": {}},
+                },
+                "per_account": {},
             }
-        }
-    ]
-    out = _merge_source(members, "cost")
+        ],
+    )
     assert out["status"] == "ok"
-    assert out["data"]["x"] == 1
+    assert out["data"]["monthly"]["series"]["Total"] == [1.0]
 
 
 def test_dispatcher_session_id_long_enough() -> None:

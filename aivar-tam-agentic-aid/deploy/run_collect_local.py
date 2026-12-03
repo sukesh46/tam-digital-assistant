@@ -21,6 +21,7 @@ from agent.pipeline.collectors.inventory import collect_inventory
 from agent.pipeline.collectors.support_cases import collect_support
 from agent.pipeline.collectors.trusted_advisor import collect_trusted_advisor
 from agent.pipeline.normalise.build_slide_data import build_slide_data
+from agent.pipeline.collectors.aws_calls import make_client
 from agent.pipeline.session_factory import clear_cache, get_session_for
 from config.settings import load_settings
 
@@ -83,22 +84,26 @@ def main(argv: list[str] | None = None) -> int:
     log.info("assumed_arn_type=%s", ident.get("Arn", "").split(":")[-1][:80])
 
     def ce():
-        return session.client("ce", region_name=settings.CE_REGION)
+        return make_client(session, "ce", region_name=settings.CE_REGION)
 
     def sp():
-        return session.client("savingsplans", region_name=settings.CE_REGION)
+        return make_client(session, "savingsplans", region_name=settings.CE_REGION)
 
     def coh():
-        return session.client("cost-optimization-hub", region_name=settings.COH_REGION)
+        return make_client(
+            session, "cost-optimization-hub", region_name=settings.COH_REGION
+        )
 
     def support(_aid: str):
-        return session.client("support", region_name=settings.SUPPORT_REGION)
+        return make_client(session, "support", region_name=settings.SUPPORT_REGION)
 
     def ta(_aid: str):
-        return session.client("trustedadvisor", region_name=settings.TRUSTED_ADVISOR_REGION)
+        return make_client(
+            session, "trustedadvisor", region_name=settings.TRUSTED_ADVISOR_REGION
+        )
 
     def iam(_aid: str):
-        return session.client("iam", region_name=settings.AWS_REGION)
+        return make_client(session, "iam", region_name=settings.AWS_REGION)
 
     def sess_for(aid: str):
         return get_session_for(aid, args.tam_id)

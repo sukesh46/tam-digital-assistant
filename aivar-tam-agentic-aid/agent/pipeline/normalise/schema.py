@@ -17,6 +17,7 @@ class FactModel(BaseModel):
     direction: str = "none"
     source: str = ""
     severity: str = "info"
+    accounts: list[str] = Field(default_factory=list)
 
 
 class ProfileModel(BaseModel):

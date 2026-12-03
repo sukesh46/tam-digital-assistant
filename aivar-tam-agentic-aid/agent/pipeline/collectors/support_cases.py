@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from agent.pipeline.collectors import reasons
+from agent.pipeline.collectors.aws_calls import paginate
 from agent.pipeline.collectors.base import Result, guarded
 
 ClientFactory = Callable[[str], Any]  # account_id -> client
@@ -19,32 +20,32 @@ def collect_support(
 ) -> Result:
     per_account: dict[str, str] = {}
     all_cases: list[dict[str, Any]] = []
+    any_truncated = False
 
     for account_id in account_ids:
         def _run(aid: str = account_id) -> dict[str, Any]:
             client = client_factory(aid)
-            cases: list[dict[str, Any]] = []
-            token = None
             after_s = after.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            while True:
-                kwargs: dict[str, Any] = {
-                    "includeResolvedCases": True,
-                    "afterTime": after_s,
-                    "maxResults": 100,
-                }
-                if token:
-                    kwargs["nextToken"] = token
-                resp = client.describe_cases(**kwargs)
-                cases.extend(resp.get("cases") or [])
-                token = resp.get("nextToken")
-                if not token:
-                    break
-            return {"cases": cases}
+            page = paginate(
+                client,
+                "describe_cases",
+                result_key="cases",
+                includeResolvedCases=True,
+                includeCommunications=False,
+                afterTime=after_s,
+            )
+            cases = []
+            for case in page.items:
+                row = dict(case)
+                row["account_id"] = aid
+                cases.append(row)
+            return {"cases": cases, "truncated": page.truncated}
 
         result = guarded("support", reasons.SUPPORT_HOW, _run)
         if result.status == "ok":
             per_account[account_id] = "ok"
             all_cases.extend(result.data.get("cases") or [])  # type: ignore[union-attr]
+            any_truncated = any_truncated or bool((result.data or {}).get("truncated"))
         elif result.status == "insufficient":
             per_account[account_id] = "not_enabled"
         elif result.status == "denied":
@@ -55,10 +56,13 @@ def collect_support(
     if any(v == "ok" for v in per_account.values()):
         return Result(
             status="ok",
-            data={"cases": all_cases, "per_account_status": per_account},
+            data={
+                "cases": all_cases,
+                "per_account_status": per_account,
+                "truncated": any_truncated,
+            },
             per_account=per_account,
         )
-    # Prefer insufficient over denied if all failed that way
     if all(v == "not_enabled" for v in per_account.values()):
         return Result(
             status="insufficient",

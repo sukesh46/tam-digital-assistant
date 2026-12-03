@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Callable
 
 from botocore.exceptions import ClientError
 
 from agent.pipeline.collectors import reasons
+from agent.pipeline.collectors.aws_calls import paginate
 from agent.pipeline.collectors.base import Result, guarded
+
+log = logging.getLogger(__name__)
 
 TaFactory = Callable[[str], Any]
 SupportFactory = Callable[[str], Any]
@@ -21,43 +25,69 @@ def collect_trusted_advisor(
 ) -> Result:
     per_account: dict[str, str] = {}
     checks: list[dict[str, Any]] = []
+    definitions_only = False
+    any_truncated = False
 
     for account_id in account_ids:
         def _run(aid: str = account_id) -> dict[str, Any]:
-            # Prefer Trusted Advisor API; on access/region issues fall back to Support API.
+            ta = ta_client_factory(aid)
             try:
-                ta = ta_client_factory(aid)
-                if hasattr(ta, "list_recommendations"):
-                    items: list[dict[str, Any]] = []
-                    token = None
-                    while True:
-                        kwargs: dict[str, Any] = {"maxResults": 100}
-                        if token:
-                            kwargs["nextToken"] = token
-                        resp = ta.list_recommendations(**kwargs)
-                        items.extend(
-                            resp.get("recommendationSummaries") or resp.get("items") or []
-                        )
-                        token = resp.get("nextToken")
-                        if not token:
-                            break
-                    return {"mode": "trustedadvisor", "items": items}
-            except ClientError:
-                pass
-            except Exception:
-                pass
-            # Fallback: Support API Trusted Advisor checks (us-east-1)
+                page = paginate(
+                    ta,
+                    "list_recommendations",
+                    result_key="recommendationSummaries",
+                )
+                items = []
+                for raw in page.items:
+                    items.append(
+                        {
+                            "id": raw.get("id"),
+                            "name": raw.get("name"),
+                            "type": raw.get("type"),
+                            "status": raw.get("status"),
+                            "pillars": raw.get("pillars"),
+                            "awsServices": raw.get("awsServices"),
+                            "resourcesAggregates": raw.get("resourcesAggregates"),
+                            "checkArn": raw.get("checkArn"),
+                            "account_id": aid,
+                        }
+                    )
+                return {
+                    "mode": "trustedadvisor",
+                    "definitions_only": False,
+                    "items": items,
+                    "truncated": page.truncated,
+                }
+            except ClientError as exc:
+                code = ((exc.response or {}).get("Error") or {}).get("Code")
+                log.info(
+                    "trusted_advisor_primary_failed account=%s code=%s; falling back to support definitions",
+                    aid,
+                    code,
+                )
+            # Fallback: Support API Trusted Advisor checks (definitions only — no status).
             support = support_client_factory(aid)
             listed = support.describe_trusted_advisor_checks(language="en")
+            defs = []
+            for check in listed.get("checks") or []:
+                row = dict(check)
+                row["account_id"] = aid
+                defs.append(row)
             return {
                 "mode": "support",
-                "items": listed.get("checks") or [],
+                "definitions_only": True,
+                "items": defs,
+                "truncated": False,
             }
 
         result = guarded("trusted_advisor", reasons.TRUSTED_ADVISOR_HOW, _run)
         if result.status == "ok":
             per_account[account_id] = "ok"
             checks.extend(result.data.get("items") or [])  # type: ignore[union-attr]
+            definitions_only = definitions_only or bool(
+                (result.data or {}).get("definitions_only")
+            )
+            any_truncated = any_truncated or bool((result.data or {}).get("truncated"))
         elif result.status == "insufficient":
             per_account[account_id] = "not_enabled"
         elif result.status == "denied":
@@ -68,7 +98,12 @@ def collect_trusted_advisor(
     if any(v == "ok" for v in per_account.values()):
         return Result(
             status="ok",
-            data={"items": checks, "per_account_status": per_account},
+            data={
+                "items": checks,
+                "definitions_only": definitions_only,
+                "per_account_status": per_account,
+                "truncated": any_truncated,
+            },
             per_account=per_account,
         )
     if all(v == "not_enabled" for v in per_account.values()):

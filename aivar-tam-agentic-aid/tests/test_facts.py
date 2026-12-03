@@ -79,3 +79,73 @@ def test_extract_and_validate_insight_numbers() -> None:
 
 def test_build_cost_facts_empty() -> None:
     assert build_cost_facts(monthly_totals=[], months=[]) == []
+
+
+def test_validate_allows_resource_label_digits() -> None:
+    facts = [
+        Fact(
+            id="inventory.running_instances",
+            text="3 EC2 instances are in the running state.",
+            value=Decimal("3"),
+            unit="count",
+            direction="none",
+            source="inventory",
+            severity="info",
+        )
+    ]
+    ok, cleaned = validate_insight_numbers(
+        "Instance type m5.large and EKS 1.34 appear in inventory.",
+        facts,
+        data_labels=["m5.large", "EKS 1.34"],
+    )
+    assert ok is True
+    assert "m5.large" in cleaned
+
+
+def test_validate_rejects_invented_number() -> None:
+    facts = [
+        Fact(
+            id="cost.latest_spend",
+            text="Latest monthly spend is $11.0K.",
+            value=Decimal("11000"),
+            unit="USD",
+            direction="none",
+            source="cost",
+            severity="info",
+        )
+    ]
+    ok, cleaned = validate_insight_numbers("Spend is roughly $390K.", facts)
+    assert ok is False
+    assert cleaned == facts[0].text
+
+
+def test_validate_accepts_fact_money_token() -> None:
+    facts = [
+        Fact(
+            id="cost.latest_spend",
+            text="Latest monthly spend is $12.3K.",
+            value=Decimal("12300"),
+            unit="USD",
+            direction="none",
+            source="cost",
+            severity="info",
+        )
+    ]
+    ok, _ = validate_insight_numbers("Latest monthly spend is $12.3K.", facts)
+    assert ok is True
+
+
+def test_years_still_allowed() -> None:
+    facts = [
+        Fact(
+            id="cost.latest_spend",
+            text="Latest monthly spend is $1.0K (2026-01).",
+            value=Decimal("1000"),
+            unit="USD",
+            direction="none",
+            source="cost",
+            severity="info",
+        )
+    ]
+    ok, _ = validate_insight_numbers("In 2026 the account grew.", facts)
+    assert ok is True

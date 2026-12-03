@@ -49,7 +49,13 @@ def classify_client_error(
     how = reasons.SOURCE_HOW.get(source_key, reasons.ERROR_HOW)
     insuff = reasons.SOURCE_INSUFFICIENT.get(source_key, reasons.ERROR)
 
-    if code in {"ThrottlingException", "TooManyRequestsException", "Throttling"}:
+    if code in {
+        "ThrottlingException",
+        "TooManyRequestsException",
+        "Throttling",
+        "LimitExceededException",  # Cost Explorer documented throttle
+        "RequestLimitExceeded",  # EC2
+    }:
         if retries_exhausted:
             return "error", reasons.ERROR, reasons.ERROR_HOW
         return "error", reasons.ERROR, reasons.ERROR_HOW

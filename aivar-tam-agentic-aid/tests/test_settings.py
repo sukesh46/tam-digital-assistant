@@ -32,6 +32,8 @@ _ENV_KEYS = (
     "THREAD_POOL_WORKERS",
     "PER_ACCOUNT_REGION_CAP",
     "COLLECT_DEADLINE_SECONDS",
+    "COLLECT_MAX_PAGES",
+    "IAM_REPORT_DEADLINE_SECONDS",
     "MAX_MONTHS",
     "DEFAULT_TAM_ID",
     "OWNER_TAG",
@@ -48,6 +50,8 @@ _ENV_KEYS = (
     "AGENT_RUNTIME_ARN",
     "COLLECT_STATE_MACHINE_ARN",
     "DECK_PREFER_FALLBACK",
+    "AI_GATEWAY_BASE_URL",
+    "AI_GATEWAY_API_KEY",
 )
 
 
@@ -80,6 +84,8 @@ def test_v2_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.THREAD_POOL_WORKERS == 6
     assert s.PER_ACCOUNT_REGION_CAP == 4
     assert s.COLLECT_DEADLINE_SECONDS == 600
+    assert s.COLLECT_MAX_PAGES == 100
+    assert s.IAM_REPORT_DEADLINE_SECONDS == 60
     assert s.MAX_MONTHS == 12
     assert s.DEFAULT_TAM_ID == "tam-test-001"
     assert s.OWNER_TAG == "Sukesh"
@@ -95,6 +101,8 @@ def test_v2_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.LITELLM_MODEL == ""
     assert s.LITELLM_API_KEY == ""
     assert s.LITELLM_SECRET_ARN == ""
+    assert s.AI_GATEWAY_BASE_URL == "https://PLACEHOLDER-ai-gateway.example"
+    assert s.AI_GATEWAY_API_KEY == "PLACEHOLDER_AI_GATEWAY_KEY"
     assert s.display_model_id == s.MODEL_ID
 
 
@@ -180,6 +188,8 @@ def test_env_example_documents_v2_knobs() -> None:
         "THREAD_POOL_WORKERS",
         "PER_ACCOUNT_REGION_CAP",
         "COLLECT_DEADLINE_SECONDS",
+        "COLLECT_MAX_PAGES",
+        "IAM_REPORT_DEADLINE_SECONDS",
         "MAX_MONTHS",
         "DEFAULT_TAM_ID",
         "EXTERNAL_ID_PARAM_PREFIX",
@@ -187,6 +197,8 @@ def test_env_example_documents_v2_knobs() -> None:
         "LITELLM_BASE_URL",
         "LITELLM_MODEL",
         "LITELLM_SECRET_ARN",
+        "AI_GATEWAY_BASE_URL",
+        "AI_GATEWAY_API_KEY",
     ):
         assert key in text, key
     assert "AWS_ACCESS_KEY_ID" not in text
