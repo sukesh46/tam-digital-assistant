@@ -75,14 +75,26 @@ class Settings:
     TRUSTED_ADVISOR_REGION: str
     DECK_PREFER_FALLBACK: str
     # TODO(input-needed): gateway URL/key — placeholders until supplied.
-    AI_GATEWAY_BASE_URL: str
-    AI_GATEWAY_API_KEY: str
+    AI_GATEWAY_BASE_URL: str  # deprecated alias of LLM_GATEWAY_BASE_URL
+    AI_GATEWAY_API_KEY: str  # deprecated alias of LLM_GATEWAY_API_KEY
+    LLM_GATEWAY_BASE_URL: str
+    LLM_GATEWAY_API_KEY: str
+    LLM_GATEWAY_SECRET_ARN: str
+    LLM_MODEL_AUTHOR: str  # Sonnet 5.5 alias — TODO(input-needed)
+    LLM_MODEL_LIGHT: str  # Haiku 5.5 alias — TODO(input-needed)
+    LLM_TIMEOUT_SECONDS: int
+    LLM_MAX_ATTEMPTS: int
+    LLM_DIGEST_MAX_CHARS: int
+    LLM_PROMPT_VERSION: str
+    DECK_AUTHORING_MODE: str  # spec | snippets
 
     @property
     def display_model_id(self) -> str:
         """Model id shown in health / UI — LiteLLM model when that provider is active."""
         if self.MODEL_PROVIDER == "litellm" and self.LITELLM_MODEL:
             return self.LITELLM_MODEL
+        if self.LLM_MODEL_AUTHOR and not self.LLM_MODEL_AUTHOR.startswith("PLACEHOLDER"):
+            return self.LLM_MODEL_AUTHOR
         return self.MODEL_ID
 
 
@@ -105,7 +117,22 @@ def load_settings() -> Settings:
     model_provider = _require_one_of(
         "MODEL_PROVIDER",
         os.getenv("MODEL_PROVIDER", "bedrock"),
-        frozenset({"bedrock", "litellm"}),
+        frozenset({"bedrock", "litellm", "gateway"}),
+    )
+    authoring_mode = _require_one_of(
+        "DECK_AUTHORING_MODE",
+        os.getenv("DECK_AUTHORING_MODE", "snippets"),
+        frozenset({"spec", "snippets"}),
+    )
+    llm_base = (
+        os.getenv("LLM_GATEWAY_BASE_URL")
+        or os.getenv("AI_GATEWAY_BASE_URL")
+        or "https://PLACEHOLDER-ai-gateway.example"
+    ).rstrip("/")
+    llm_key = (
+        os.getenv("LLM_GATEWAY_API_KEY")
+        or os.getenv("AI_GATEWAY_API_KEY")
+        or "PLACEHOLDER_AI_GATEWAY_KEY"
     )
     return Settings(
         AWS_REGION=os.getenv("AWS_REGION", "ap-south-1"),
@@ -218,10 +245,31 @@ def load_settings() -> Settings:
         # tool-calling is unreliable). Override to "0" for the model path.
         DECK_PREFER_FALLBACK=os.getenv("DECK_PREFER_FALLBACK", "1"),
         # TODO(input-needed): replace placeholders when gateway URL/key are supplied.
-        AI_GATEWAY_BASE_URL=os.getenv(
-            "AI_GATEWAY_BASE_URL", "https://PLACEHOLDER-ai-gateway.example"
+        AI_GATEWAY_BASE_URL=llm_base,
+        AI_GATEWAY_API_KEY=llm_key,
+        LLM_GATEWAY_BASE_URL=llm_base,
+        LLM_GATEWAY_API_KEY=llm_key,
+        LLM_GATEWAY_SECRET_ARN=os.getenv("LLM_GATEWAY_SECRET_ARN")
+        or os.getenv("LITELLM_SECRET_ARN", ""),
+        # TODO(input-needed): real Sonnet 5.5 / Haiku 5.5 gateway aliases.
+        LLM_MODEL_AUTHOR=os.getenv(
+            "LLM_MODEL_AUTHOR", "PLACEHOLDER_SONNET_5_5"
         ),
-        AI_GATEWAY_API_KEY=os.getenv("AI_GATEWAY_API_KEY", "PLACEHOLDER_AI_GATEWAY_KEY"),
+        LLM_MODEL_LIGHT=os.getenv(
+            "LLM_MODEL_LIGHT", "PLACEHOLDER_HAIKU_5_5"
+        ),
+        LLM_TIMEOUT_SECONDS=_positive_int(
+            "LLM_TIMEOUT_SECONDS", os.getenv("LLM_TIMEOUT_SECONDS", "120")
+        ),
+        LLM_MAX_ATTEMPTS=_positive_int(
+            "LLM_MAX_ATTEMPTS", os.getenv("LLM_MAX_ATTEMPTS", "4")
+        ),
+        LLM_DIGEST_MAX_CHARS=_positive_int(
+            "LLM_DIGEST_MAX_CHARS",
+            os.getenv("LLM_DIGEST_MAX_CHARS", "12000"),
+        ),
+        LLM_PROMPT_VERSION=os.getenv("LLM_PROMPT_VERSION", "2026-12-04.1"),
+        DECK_AUTHORING_MODE=authoring_mode,
     )
 
 

@@ -1,4 +1,4 @@
-"""Build a QBR deck via Code Interpreter (+ optional Nova snippets)."""
+"""Build an SBR/QBR deck via Code Interpreter (+ optional model snippets/spec)."""
 
 from __future__ import annotations
 
@@ -8,21 +8,26 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
+from agent.llm.client import generate_fenced_python
+from agent.llm.prompts import fenced_instruction, system_prompt, user_prompt_for_section
 from agent.pipeline.build.fallback import expected_slides_for, fallback_snippet
-from agent.pipeline.build.interpreter import InterpreterSession, upload_build_inputs
-from agent.pipeline.build.model_client import generate_fenced_python
+from agent.pipeline.build.interpreter import (
+    SPEC_PATH_UPLOAD_NAMES,
+    InterpreterSession,
+    upload_build_inputs,
+)
 from agent.pipeline.build.plan import plan_as_prompt_lines
-from agent.pipeline.build.prompts import fenced_instruction, system_prompt, user_prompt_for_section
 from agent.pipeline.reports import build_plan_for, get_report
 from config.settings import load_settings
 
 log = logging.getLogger(__name__)
 
-BuildMode = Literal["model", "fallback", "mixed"]
+BuildMode = Literal["model", "fallback", "mixed", "spec"]
 
 ROOT = Path(__file__).resolve().parents[3]
 # Deprecated alias: prefer report registry skill_dir (Phase 5).
 SKILL_ROOT = ROOT / "skills" / "sbr-deck-builder"
+RENDER_SPEC = ROOT / "skills" / "_shared" / "scripts" / "render_spec.py"
 
 
 def _load_inline_skill(skill_dir: Path) -> str:
@@ -73,7 +78,7 @@ def _converse_fenced(
     system: str,
     user: str,
 ) -> str:
-    """Ask Bedrock or LiteLLM for a fenced-python reply (provider from settings)."""
+    """Ask the LLM gateway (or legacy provider) for a fenced-python reply."""
     return generate_fenced_python(
         profile=profile,
         system=system,
@@ -105,6 +110,68 @@ def _slide_count(session: InterpreterSession) -> int:
     return parse_slide_count(out)
 
 
+def _build_deck_spec_path(
+    slide_data: dict[str, Any],
+    *,
+    out_pptx: Path,
+    profile: str | None,
+    report_type: str | None,
+    gateway: Any | None = None,
+) -> dict[str, Any]:
+    """Author a DeckSpec, upload fixed renderer inputs, run render_spec.py."""
+    from agent.llm.authoring import author_deck_spec
+    from agent.llm.gateway import HttpLLMGateway
+
+    report = get_report(report_type)
+    template = report.template_path
+    helpers = report.shared_dir / "scripts" / "build_helpers.py"
+    gw = gateway or HttpLLMGateway(profile=profile)
+    spec = author_deck_spec(
+        slide_data, report_type=report.id, gateway=gw
+    )
+    spec_dict = spec.model_dump()
+    out_name = out_pptx.name or f"{report.filename_stem.lower()}.pptx"
+
+    session = InterpreterSession(profile=profile)
+    session.start(timeout_seconds=1800)
+    try:
+        upload_build_inputs(
+            session,
+            template_path=template,
+            helpers_path=helpers,
+            slide_data=slide_data,
+            deck_spec=spec_dict,
+            render_spec_path=RENDER_SPEC,
+        )
+        # Harness contract: fixed renderer command, no model-authored code.
+        out = session.execute(
+            "import importlib.util\n"
+            "spec = importlib.util.spec_from_file_location('render_spec', 'render_spec.py')\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            f"rc = mod.main(['deck_spec.json','data/slide_data.json',"
+            f"'template.pptx',{out_name!r}])\n"
+            "print('RENDER_RC=' + str(rc))\n"
+        )
+        final_count = parse_slide_count(out)
+        pptx_bytes = session.get_binary(out_name)
+        out_pptx.parent.mkdir(parents=True, exist_ok=True)
+        out_pptx.write_bytes(pptx_bytes)
+        return {
+            "build_mode": "spec",
+            "slide_count": final_count,
+            "bytes": len(pptx_bytes),
+            "path": str(out_pptx),
+            "authoring_mode": "spec",
+            "spec_slide_count": len(spec.slides),
+            "upload_names": list(SPEC_PATH_UPLOAD_NAMES),
+            "used_model_sections": 1,
+            "used_fallback_sections": 0,
+        }
+    finally:
+        session.stop()
+
+
 def build_deck(
     slide_data: dict[str, Any],
     *,
@@ -113,6 +180,7 @@ def build_deck(
     prefer_fallback: bool | None = None,
     max_model_retries: int = 2,
     report_type: str | None = None,
+    gateway: Any | None = None,
 ) -> dict[str, Any]:
     """
     Upload inputs to Code Interpreter, build section-by-section, download pptx.
@@ -122,6 +190,14 @@ def build_deck(
     settings = load_settings()
     if prefer_fallback is None:
         prefer_fallback = settings.DECK_PREFER_FALLBACK == "1"
+    if settings.DECK_AUTHORING_MODE == "spec":
+        return _build_deck_spec_path(
+            slide_data,
+            out_pptx=out_pptx,
+            profile=profile,
+            report_type=report_type,
+            gateway=gateway,
+        )
     report = get_report(report_type)
     template = report.template_path
     helpers = report.shared_dir / "scripts" / "build_helpers.py"

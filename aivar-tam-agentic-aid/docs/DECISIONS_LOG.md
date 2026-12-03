@@ -140,3 +140,11 @@ Finding: the attached skill and helpers reproduce the reference deck but do not 
 - # ASSUMPTION: QBR reuses `sbr-deck-builder/assets/template.pptx` master until a dedicated QBR template is supplied (open question 1).
 - QBR v1 plan = Tier A+B only; Tier C (Marketplace/GenAI/Partner-Led Support/funding narrative/DIY playbook/network diagram) deferred. Golden test pins SBR `build_plan` section order/titles unchanged.
 - Skill script paths keep thin shims to `_shared/scripts/build_helpers.py` so public helper names stay stable.
+
+## Phase 6 central LLM gateway + DeckSpec (2026-12-04)
+- All model I/O lives in `agent/llm/`. Boundary test `tests/test_llm_boundary.py` forbids gateway/provider call sites elsewhere. Deprecated shims: `agent/pipeline/build/model_client.py`, `agent/pipeline/build/prompts.py` (re-export only; remove after one release).
+- Settings: `LLM_GATEWAY_*`, `LLM_MODEL_AUTHOR/LIGHT`, `LLM_TIMEOUT_SECONDS`, `LLM_MAX_ATTEMPTS`, `LLM_DIGEST_MAX_CHARS`, `LLM_PROMPT_VERSION`, `DECK_AUTHORING_MODE=spec|snippets` (default **snippets** until live comparison). `LITELLM_*` / `AI_GATEWAY_*` / `MODEL_*` remain aliases for one release. Model aliases are PLACEHOLDER + `# TODO(input-needed)`.
+- Spec path: model returns DeckSpec JSON → validate → one repair (Haiku then Sonnet) → deterministic `fallback_spec_for`. Renderer `skills/_shared/scripts/render_spec.py` runs identically local and in Code Interpreter. Snippet path kept, routed through `generate_fenced_python` in `agent/llm`.
+- Account IDs aliased to A01… in digests; renderer (not model) owns real IDs in tables.
+- Offline compare: `scripts/compare_authoring_modes.py`.
+- **Infra (propose only — STOP):** once `MODEL_PROVIDER=gateway` is the only production path, remove runtime role `Sid: BedrockModel` (`bedrock:InvokeModel|InvokeModelWithResponseStream|Converse|ConverseStream`) from `infra/10-app.yaml`. Keep Code Interpreter actions. Do not apply until owner approves.

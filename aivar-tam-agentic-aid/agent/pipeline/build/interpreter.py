@@ -165,10 +165,18 @@ def upload_build_inputs(
     template_path: Path,
     helpers_path: Path,
     slide_data: dict[str, Any],
+    deck_spec: dict[str, Any] | None = None,
+    render_spec_path: Path | None = None,
 ) -> None:
     session.put_binary("template.pptx", template_path.read_bytes())
     session.put_text("build_helpers.py", helpers_path.read_text(encoding="utf-8"))
-    session.put_text("data/slide_data.json", json.dumps(slide_data))
+    session.put_text("data/slide_data.json", json.dumps(slide_data, default=str))
+    if deck_spec is not None:
+        session.put_text("deck_spec.json", json.dumps(deck_spec, default=str))
+    if render_spec_path is not None and render_spec_path.exists():
+        session.put_text(
+            "render_spec.py", render_spec_path.read_text(encoding="utf-8")
+        )
     # Ensure data dir exists via execute if writeFiles didn't create parents
     session.execute(
         "import pathlib, json\n"
@@ -176,3 +184,13 @@ def upload_build_inputs(
         "print('ready', pathlib.Path('template.pptx').exists(), "
         "pathlib.Path('build_helpers.py').exists())\n"
     )
+
+
+# Exact files the Code Interpreter harness must upload for the spec path.
+SPEC_PATH_UPLOAD_NAMES = (
+    "template.pptx",
+    "build_helpers.py",
+    "data/slide_data.json",
+    "deck_spec.json",
+    "render_spec.py",
+)

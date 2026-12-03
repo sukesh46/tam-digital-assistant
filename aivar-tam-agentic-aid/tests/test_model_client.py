@@ -1,4 +1,7 @@
-"""LiteLLM / Bedrock model client unit tests (no live network)."""
+"""LiteLLM / Bedrock model client unit tests (no live network).
+
+Imports go through the deprecated shim and agent.llm.client.
+"""
 
 from __future__ import annotations
 
@@ -23,10 +26,13 @@ _ENV_KEYS = (
     "LITELLM_MODEL",
     "LITELLM_API_KEY",
     "LITELLM_SECRET_ARN",
+    "LLM_GATEWAY_BASE_URL",
+    "LLM_GATEWAY_API_KEY",
     "SKILL_MODE",
     "CODE_PROTOCOL",
     "EXECUTION_MODE",
     "DECK_PREFER_FALLBACK",
+    "DECK_AUTHORING_MODE",
 )
 
 
@@ -80,6 +86,7 @@ def test_extract_chat_completion_text_empty_raises() -> None:
 def test_litellm_fenced_posts_openai_shape(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from agent.llm import client as llm_client
     from agent.pipeline.build import model_client
 
     settings = _reload_settings(
@@ -118,7 +125,7 @@ def test_litellm_fenced_posts_openai_shape(
         captured["body"] = json.loads(req.data.decode("utf-8"))
         return _Resp()
 
-    monkeypatch.setattr(model_client.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(llm_client.urllib.request, "urlopen", fake_urlopen)
     out = model_client.generate_fenced_python(
         system="sys",
         user="user",

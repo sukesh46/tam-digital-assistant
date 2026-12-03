@@ -1,0 +1,10 @@
+CUSTOMER: {{CUSTOMER}}
+PERIOD: {{PERIOD}}
+
+SECTION DIGEST (facts + status only):
+{{DIGEST}}
+
+PLANNED SLIDES (honour allowed_visuals):
+{{PLANNED_SLIDES}}
+
+Return one DeckSpec JSON object and nothing else.
