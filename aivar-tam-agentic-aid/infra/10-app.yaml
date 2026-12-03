@@ -64,10 +64,72 @@ Parameters:
     Default: 20
     MinValue: 1
     MaxValue: 20
+  CollectGlobalWorkers:
+    Type: Number
+    Default: 6
+  CollectPerAccountConcurrency:
+    Type: Number
+    Default: 4
+  CollectServiceCeConcurrency:
+    Type: Number
+    Default: 2
+  CollectServiceSupportConcurrency:
+    Type: Number
+    Default: 2
+  CollectDeadlineSeconds:
+    Type: Number
+    Default: 600
+  CollectSfnTaskTimeoutSeconds:
+    Type: Number
+    Default: 900
+    Description: Per-task TimeoutSeconds in the collect state machine (align with COLLECT_SFN_TASK_TIMEOUT_SECONDS).
+  CollectSfnTaskAttempts:
+    Type: Number
+    Default: 3
+    Description: SFN Retry.MaxAttempts (align with COLLECT_SFN_TASK_ATTEMPTS).
+  CollectMaxPages:
+    Type: Number
+    Default: 100
+  MaxAccountsPerJob:
+    Type: Number
+    Default: 60
+  LlmGatewayBaseUrl:
+    Type: String
+    Default: "https://PLACEHOLDER-ai-gateway.example"
+    Description: OpenAI-compatible gateway base URL (# TODO(input-needed)).
+  LlmGatewaySecretArn:
+    Type: String
+    Default: ""
+    Description: Secrets Manager ARN for the gateway API key. Empty keeps the PLACEHOLDER key path for local only.
+  LlmModelAuthor:
+    Type: String
+    Default: "PLACEHOLDER_SONNET_5_5"
+    Description: Authoring model alias (# TODO(input-needed)).
+  LlmModelLight:
+    Type: String
+    Default: "PLACEHOLDER_HAIKU_5_5"
+    Description: Light/repair model alias (# TODO(input-needed)).
+  LlmTimeoutSeconds:
+    Type: Number
+    Default: 120
+  LlmMaxAttempts:
+    Type: Number
+    Default: 4
+  LlmDigestMaxChars:
+    Type: Number
+    Default: 12000
+  LlmPromptVersion:
+    Type: String
+    Default: "2026-12-04.1"
+  DeckAuthoringMode:
+    Type: String
+    Default: snippets
+    AllowedValues: [spec, snippets]
 
 Conditions:
   IsMicrovm: !Equals [!Ref ExecutionMode, microvm]
   HasLiteLLMSecret: !Not [!Equals [!Ref LiteLLMSecretArn, ""]]
+  HasLlmGatewaySecret: !Not [!Equals [!Ref LlmGatewaySecretArn, ""]]
 
 Resources:
   OutputsBucket:
@@ -291,6 +353,14 @@ Resources:
                     - secretsmanager:GetSecretValue
                   Resource: !Ref LiteLLMSecretArn
                 - !Ref AWS::NoValue
+              - !If
+                - HasLlmGatewaySecret
+                - Sid: LlmGatewaySecret
+                  Effect: Allow
+                  Action:
+                    - secretsmanager:GetSecretValue
+                  Resource: !Ref LlmGatewaySecretArn
+                - !Ref AWS::NoValue
       Tags:
         - Key: Project
           Value: aivar-tam-aid
@@ -400,6 +470,12 @@ Resources:
           READONLY_ROLE_NAME: !Sub "${PrefixName}-readonly"
           EXECUTION_MODE: !Ref ExecutionMode
           CROSS_ACCOUNT_MODE: "off"
+          MAX_ACCOUNTS_PER_JOB: !Sub "${MaxAccountsPerJob}"
+          DECK_AUTHORING_MODE: !Ref DeckAuthoringMode
+          LLM_GATEWAY_BASE_URL: !Ref LlmGatewayBaseUrl
+          LLM_GATEWAY_SECRET_ARN: !Ref LlmGatewaySecretArn
+          LLM_MODEL_AUTHOR: !Ref LlmModelAuthor
+          LLM_MODEL_LIGHT: !Ref LlmModelLight
       Tags:
         - Key: Project
           Value: aivar-tam-aid
@@ -499,7 +575,17 @@ Resources:
         LITELLM_BASE_URL: !Ref LiteLLMBaseUrl
         LITELLM_MODEL: !Ref LiteLLMModel
         LITELLM_SECRET_ARN: !Ref LiteLLMSecretArn
+        LLM_GATEWAY_BASE_URL: !Ref LlmGatewayBaseUrl
+        LLM_GATEWAY_SECRET_ARN: !Ref LlmGatewaySecretArn
+        LLM_MODEL_AUTHOR: !Ref LlmModelAuthor
+        LLM_MODEL_LIGHT: !Ref LlmModelLight
+        LLM_TIMEOUT_SECONDS: !Sub "${LlmTimeoutSeconds}"
+        LLM_MAX_ATTEMPTS: !Sub "${LlmMaxAttempts}"
+        LLM_DIGEST_MAX_CHARS: !Sub "${LlmDigestMaxChars}"
+        LLM_PROMPT_VERSION: !Ref LlmPromptVersion
+        DECK_AUTHORING_MODE: !Ref DeckAuthoringMode
         JOBS_TABLE: !Ref JobsTable
+        REGISTRY_TABLE: !Ref RegistryTable
         OUTPUT_BUCKET: !Ref OutputsBucket
         READONLY_ROLE_NAME: !Sub "${PrefixName}-readonly"
         SKILL_MODE: !Ref SkillMode
@@ -508,6 +594,16 @@ Resources:
         DEFAULT_TAM_ID: !Ref PortfolioSeedTamId
         STACK_PREFIX: !Ref PrefixName
         EXECUTION_MODE: !Ref ExecutionMode
+        CROSS_ACCOUNT_MODE: "off"
+        MAX_ACCOUNTS_PER_JOB: !Sub "${MaxAccountsPerJob}"
+        COLLECT_GLOBAL_WORKERS: !Sub "${CollectGlobalWorkers}"
+        COLLECT_PER_ACCOUNT_CONCURRENCY: !Sub "${CollectPerAccountConcurrency}"
+        COLLECT_SERVICE_CE_CONCURRENCY: !Sub "${CollectServiceCeConcurrency}"
+        COLLECT_SERVICE_SUPPORT_CONCURRENCY: !Sub "${CollectServiceSupportConcurrency}"
+        COLLECT_DEADLINE_SECONDS: !Sub "${CollectDeadlineSeconds}"
+        COLLECT_SFN_TASK_TIMEOUT_SECONDS: !Sub "${CollectSfnTaskTimeoutSeconds}"
+        COLLECT_SFN_TASK_ATTEMPTS: !Sub "${CollectSfnTaskAttempts}"
+        COLLECT_MAX_PAGES: !Sub "${CollectMaxPages}"
         # Constructed name avoids a CFN cycle (SFN needs Runtime ARN for dispatcher).
         COLLECT_STATE_MACHINE_ARN: !If
           - IsMicrovm
@@ -750,12 +846,12 @@ Resources:
                           "period_end.$": "$.period_end"
                         }
                       },
-                      "TimeoutSeconds": 900,
+                      "TimeoutSeconds": ${TaskTimeout},
                       "Retry": [
                         {
                           "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "States.Timeout"],
                           "IntervalSeconds": 5,
-                          "MaxAttempts": 2,
+                          "MaxAttempts": ${TaskAttempts},
                           "BackoffRate": 2
                         }
                       ],
@@ -787,6 +883,8 @@ Resources:
           }
         - DispatcherArn: !GetAtt DispatcherFunction.Arn
           Cap: !Ref MicrovmCap
+          TaskTimeout: !Ref CollectSfnTaskTimeoutSeconds
+          TaskAttempts: !Ref CollectSfnTaskAttempts
       Tags:
         - Key: Project
           Value: aivar-tam-aid

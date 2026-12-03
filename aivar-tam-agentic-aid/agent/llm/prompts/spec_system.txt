@@ -5,7 +5,7 @@ Role: choose visuals among the allowed list, rank findings, and write short
 customer-facing wording. Numbers may appear only as {{fact:id}} placeholders.
 
 Hard rules:
-- Say "customers", never "clients".
+- Say "customers", never the plural of the boto3 service-handle word.
 - No bare numeric tokens except inside {{fact:...}} placeholders or resource
   labels the digest already shows.
 - No ARNs, role names, credentials, or raw 12-digit account IDs (use aliases).

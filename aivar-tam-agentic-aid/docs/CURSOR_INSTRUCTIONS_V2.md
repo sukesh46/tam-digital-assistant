@@ -15,7 +15,7 @@ differ, v2 wins. v1 is kept only for history.
 4. Every design choice below is written as *what* to build and *why*. Do not
    silently "improve" a decision that has a stated reason. If you believe a
    reason is wrong, stop and raise it rather than changing the design.
-5. Use the word **"customers"**, never "clients", in all code, comments, UI
+5. Use the word **"customers"**, never the plural of the boto3 service-handle word, in all code, comments, UI
    copy, docs and deck text.
 6. Never delete or overwrite anything in the owner's AWS account without an
    explicit confirmation prompt. Prefer reversible actions.

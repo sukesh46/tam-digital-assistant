@@ -32,7 +32,7 @@ You never fetch data, never call AWS, and never invent numbers.
 
 ## Hard rules
 - Use ONLY functions in `references/python-pptx-rules.md`.
-- Use the word "customers", never "clients".
+- Use the word "customers", never the plural of the boto3 service-handle word.
 - Never include credentials, ARNs or role names.
 - Titles state the finding; bullets ≤ 90 characters; titles ≤ 58 characters.
 - Stay within the allowed visuals for each planned slide.

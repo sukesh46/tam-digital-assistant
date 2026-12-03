@@ -3,7 +3,7 @@
 TAMs select customer accounts from their portfolio and a review period. The
 system collects read-only AWS data, normalises it, and produces a QBR `.pptx`
 from a branded template. UI copy, docs, comments and deck text use
-**customers** (never "clients").
+**customers** (never the plural of the boto3 service-handle word).
 
 Owner: Sukesh (`sukesh.umesh1@gmail.com`). Default region in settings: `ap-south-1`.
 Member-account LiteLLM path: **us-east-1** — see

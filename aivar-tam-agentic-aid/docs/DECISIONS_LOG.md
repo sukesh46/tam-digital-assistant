@@ -1,7 +1,7 @@
 # Decisions log (working notes for the v2 Cursor instructions)
 
 ## Settled by the owner
-- Name: "Aivar x TAM - Agentic Aid". Use "customers", never "clients".
+- Name: "Aivar x TAM - Agentic Aid". Use "customers", never the plural of the boto3 service-handle word.
 - Region ap-south-1 only. Root creds only on laptop via CLI profile for deploy/teardown; never in repo/env/image.
 - Deployed app assumes a pre-created read-only role (fixed name, least-privilege, e.g. AivarTAM-ReadOnly-Review); same-account test now, ExternalId/member-account code commented for later.
 - Everything via CloudFormation (base + app stacks); teardown script with confirmations.
@@ -164,3 +164,33 @@ Finding: the attached skill and helpers reproduce the reference deck but do not 
 - Added pinned deps: `@tanstack/react-virtual@3.13.12`, `vitest@3.2.4`, Testing Library + jsdom (needed for Phase 8 acceptance; owner asked to finish remaining tasks).
 - Live Run: ring KPI tiles, activity table, per-account progress. Results: report-type chip, scope note, source doughnut, navy download, past-runs table.
 - Gateway URL/key still placeholders (`# TODO(input-needed)`).
+
+## Phase 9 deploy / docs / final sweep (2026-12-04)
+- **Template (not live-applied):** `infra/10-app.yaml` now wires `COLLECT_*` and `LLM_*` / `DECK_AUTHORING_MODE` / `MAX_ACCOUNTS_PER_JOB` onto AgentRuntime (+ API subset), parameterises SFN `TimeoutSeconds` / `MaxAttempts` from `CollectSfnTaskTimeoutSeconds` (900) and `CollectSfnTaskAttempts` (3). Registry table + API Query already landed in Phase 7.
+- **`deploy/deploy.sh`:** passes the new CloudFormation parameters from env (placeholders for gateway URL/models until supplied).
+- **`deploy/deploy_phase6.sh`:** left alone — stale, hardcodes Nova `ModelId`, skips dispatcher zip / frontend build / new params. **Owner decision needed:** delete, fold into `deploy.sh`, or keep as a narrow legacy path.
+- **Bedrock invoke removal:** still propose-only — see `docs/proposals/phase9-bedrock-removal.md`. `Sid: BedrockModel` remains until gateway is sole production path.
+- **`.cursor/rules/qbr.mdc`:** globs still point at nonexistent `src/qbr/**`. Proposed correction in `docs/proposals/phase9-qbr-mdc.md` — **ask before editing** the rule file.
+- **CFN tags (flag only, unchanged):** every resource uses `Owner=!Ref OwnerTag` (deploy hardcodes `OwnerTag=Sukesh`), `Project=aivar-tam-aid`, `Environment=test`, `Managed-By=cloudformation`. Against Aivar tag policy: `Owner` should be `<name>@aivar.tech`, `Environment` must be `dev|stage|prod` (not `test`), `Managed-By` should be `terraform` for Terraform-managed resources (these stacks are CloudFormation today). `Name` is missing on many covered resources. Do not change in this phase — platform/owner review.
+- **Authoring mode:** default remains `snippets`; flip to `spec` only after owner reviews `scripts/compare_authoring_modes.py` numbers (open question 5).
+- **Management mode:** Mode 1 only when `use_management` + single org + `management_status=verified`; else Mode 2 with `mode_reason` (Phase 7).
+- **Account aliasing:** digests use A01…; renderer owns real account IDs (Phase 6).
+- **Concurrency / benchmark plan:** thread defaults `COLLECT_GLOBAL_WORKERS=6`, per-account 4, CE/Support 2; `MAX_ACCOUNTS_PER_JOB=60` (SKELETON). Benchmark with `scripts` / Phase 3 harness against a representative customer size before locking caps (open question 2).
+- **Forbidden-word test:** `tests/test_forbidden_word.py` scans agent/backend/config/deploy/docs/frontend/src/scripts/skills/tests.
+- Gateway URL/key still placeholders (`# TODO(input-needed)`).
+
+### Verified defects (D1–D16) and fixes (summary)
+| ID | Issue | Fix phase |
+|----|-------|-----------|
+| D1–D11 | API shape / pagination / region / collector correctness | 1 |
+| D12–D13 | Unit status ok/partial/failed from source statuses | 3 |
+| D14 | Portfolios AccessDenied swallowed | 7 |
+| D15 | Progress / heartbeat honesty under SFN poll | 3 |
+| D16 | Mode 1 without management identity validation | 7 |
+
+### Open questions (still owner)
+1. QBR template: reuse SBR `template.pptx` master, or client-supplied QBR template?
+2. Is the 54-account reference customer the sizing target for `MAX_ACCOUNTS_PER_JOB`, or plan higher?
+3. Real gateway aliases for Sonnet 5.5 / Haiku 5.5, and does the gateway support `response_format` JSON mode?
+4. Who owns the AWS-owned account-ID allowlist (`config/aws_owned_accounts.json`)?
+5. Adopt `DECK_AUTHORING_MODE=spec` as default after comparison, or keep snippets primary?

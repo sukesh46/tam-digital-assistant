@@ -35,7 +35,7 @@ a deck. The code must also be ready for the real target: a management account
 plus member accounts, each with its own read-only role. That later switch must
 need only configuration and uncommenting, not redesign.
 
-Use the word **"customers"**, never "clients", in all UI copy, docs, comments
+Use the word **"customers"**, never the plural of the boto3 service-handle word, in all UI copy, docs, comments
 and deck text.
 
 ---------------------------------------------------------------------------

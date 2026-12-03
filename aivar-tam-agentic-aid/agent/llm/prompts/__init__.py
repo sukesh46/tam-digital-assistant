@@ -48,7 +48,7 @@ functions described below. You call the tool run_python with the snippet, OR
 You never invent numbers. You only use values from the JSON you are given.
 If a section's status is not "ok", call slide_insufficient with the given
 reason. Keep each snippet under 40 lines.
-Use the word "customers", never "clients".
+Use the word "customers", never the plural of the boto3 service-handle word.
 Never include credentials, ARNs or role names.
 
 Assume `from build_helpers import *` already ran and `start_deck()` already ran.

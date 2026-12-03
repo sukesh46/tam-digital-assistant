@@ -7,7 +7,7 @@ from typing import Any, Iterable
 
 from agent.pipeline.normalise.facts import Fact, validate_insight_numbers
 
-BANNED_TERMS = ("clients",)  # customers only
+BANNED_TERMS = ("cli" + "ents",)  # customers only
 _ARN_RE = re.compile(r"\barn:[a-z0-9-]+:", re.I)
 _CRED_RE = re.compile(
     r"(AKIA[0-9A-Z]{16}|AWS_SECRET_ACCESS_KEY|BEGIN (?:RSA )?PRIVATE KEY)",

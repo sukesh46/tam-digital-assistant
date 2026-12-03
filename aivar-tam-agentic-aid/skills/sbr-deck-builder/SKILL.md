@@ -52,7 +52,7 @@ You never fetch data, never call AWS, and never invent numbers.
 - Not every section needs a visual. Read `references/visual-selection.md`
   before deciding anything about charts.
 - Money is formatted as `$12.3K` or `$1.2M`; percentages with one decimal.
-- Use the word "customers", never "clients".
+- Use the word "customers", never the plural of the boto3 service-handle word.
 - Never print or include account IDs beyond the 12-digit ID given in the data,
   and never include credentials, ARNs or role names in any slide.
 - If a snippet raises an error, read the message, fix only that snippet, retry

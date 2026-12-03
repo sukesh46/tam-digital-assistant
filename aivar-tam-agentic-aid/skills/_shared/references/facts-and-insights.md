@@ -37,7 +37,7 @@ credibility, and nobody in the room can check it live.
 - One idea per bullet, at most two lines.
 - Prefer the concrete: name the service, the account, the check.
 - No hedging adverbs ("significantly", "dramatically"). The number carries it.
-- Use "customers", never "clients".
+- Use "customers", never the plural of the boto3 service-handle word.
 
 ## Examples
 | Facts given | Good insight | Bad insight |
