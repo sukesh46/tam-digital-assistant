@@ -28,6 +28,7 @@ def empty_tables() -> dict[str, list[dict[str, Any]]]:
         "security.iam": [],
         "security.users": [],
         "trusted_advisor.items": [],
+        "cross_account.refs": [],
     }
 
 
@@ -234,6 +235,23 @@ def build_canonical(
                     "awsServices": item.get("awsServices") or [],
                     "resourcesAggregates": item.get("resourcesAggregates"),
                     "definitions_only": definitions_only,
+                }
+            )
+
+    xa = raw.get("cross_account") or {}
+    if isinstance(xa, dict) and xa.get("status") == "ok":
+        for ref in (xa.get("data") or {}).get("refs") or []:
+            if not isinstance(ref, dict):
+                continue
+            tables["cross_account.refs"].append(
+                {
+                    "account_id": str(ref.get("src_account") or stamp or "") or stamp,
+                    "src_account": str(ref.get("src_account") or stamp or "") or stamp,
+                    "src_resource": str(ref.get("src_resource") or ""),
+                    "dst_account": str(ref.get("dst_account") or ""),
+                    "via": str(ref.get("via") or ""),
+                    "kind": str(ref.get("kind") or "unknown"),
+                    "evidence_ptr": ref.get("evidence_ptr") or {},
                 }
             )
 

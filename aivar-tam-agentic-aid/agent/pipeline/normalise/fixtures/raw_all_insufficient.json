@@ -33,5 +33,10 @@
     "status": "insufficient",
     "reason": "IAM security posture could not be collected for the selected accounts.",
     "how_to_enable": "Confirm the read-only role can call IAM summary and credential report APIs."
+  },
+  "cross_account": {
+    "status": "insufficient",
+    "reason": "Cross-account network references could not be collected for the selected accounts.",
+    "how_to_enable": "Confirm the read-only role can describe VPC peering, transit gateway attachments, security groups, VPC endpoints, and RAM shares in active Regions."
   }
 }

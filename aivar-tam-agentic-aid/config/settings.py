@@ -56,6 +56,8 @@ class Settings:
     COLLECT_SFN_TASK_ATTEMPTS: int
     COLLECT_MAX_PAGES: int
     IAM_REPORT_DEADLINE_SECONDS: int
+    # 0 = off (default). Per-resource policy calls for xref; deterministic sample.
+    XREF_POLICY_SAMPLE_CAP: int
     MAX_MONTHS: int
     DEFAULT_TAM_ID: str
     OWNER_TAG: str
@@ -187,6 +189,12 @@ def load_settings() -> Settings:
         IAM_REPORT_DEADLINE_SECONDS=_positive_int(
             "IAM_REPORT_DEADLINE_SECONDS",
             os.getenv("IAM_REPORT_DEADLINE_SECONDS", "60"),
+        ),
+        # minimum 0 — off by default (expensive per-resource policy calls).
+        XREF_POLICY_SAMPLE_CAP=_positive_int(
+            "XREF_POLICY_SAMPLE_CAP",
+            os.getenv("XREF_POLICY_SAMPLE_CAP", "0"),
+            minimum=0,
         ),
         MAX_MONTHS=_positive_int("MAX_MONTHS", os.getenv("MAX_MONTHS", "12")),
         DEFAULT_TAM_ID=os.getenv("DEFAULT_TAM_ID", "tam-test-001"),

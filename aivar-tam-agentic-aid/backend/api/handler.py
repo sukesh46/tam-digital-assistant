@@ -86,10 +86,24 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                     period_end=end,
                     customer_name=str(body.get("customer_name") or ""),
                     customers=caller.customers,
+                    report_type=body.get("report_type"),
                 )
                 account_ids = list(validated["member_account_ids"])
             else:
                 # Legacy Mode-2-only body: {account_ids, period, customer_name}
+                from agent.pipeline.reports import normalize_report_type
+
+                try:
+                    report_type = normalize_report_type(body.get("report_type"))
+                except ValueError:
+                    return _resp(
+                        400,
+                        {
+                            "error": "report_type must be 'sbr' or 'qbr'",
+                            "code": "invalid_report_type",
+                            "offending_ids": [],
+                        },
+                    )
                 legacy = validate_job_request(
                     account_ids=list(body.get("account_ids") or []),
                     period_start=start,
@@ -106,6 +120,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                     "management_id": None,
                     "member_account_ids": legacy["account_ids"],
                     "period": legacy["period"],
+                    "report_type": report_type,
                 }
                 account_ids = list(legacy["account_ids"])
         except ValidationError as exc:
@@ -127,6 +142,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             customer_name=validated["customer_name"],
             account_ids=account_ids,
             period=validated["period"],
+            report_type=str(validated.get("report_type") or "sbr"),
         )
         return _invoke_runtime(job_id, caller.tam_id, validated, account_ids)
 
@@ -189,6 +205,7 @@ def _invoke_runtime(
         "account_ids": account_ids,
         "period": validated["period"],
         "customer_name": validated["customer_name"],
+        "report_type": validated.get("report_type") or "sbr",
     }
     try:
         client.invoke_agent_runtime(

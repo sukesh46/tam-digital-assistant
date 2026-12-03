@@ -1,4 +1,4 @@
-"""End-to-end QBR pipeline for one job (runs in AgentCore Runtime thread)."""
+"""End-to-end SBR/QBR pipeline for one job (runs in AgentCore Runtime thread)."""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ def run(payload: dict[str, Any]) -> None:
     management_id = payload.get("management_id")
     management_id = str(management_id) if management_id else None
     customer_name = str(payload["customer_name"])
+    report_type = str(payload.get("report_type") or "sbr")
     period = payload["period"]
     start = date.fromisoformat(period["start"][:10])
     end = date.fromisoformat(period["end"][:10])
@@ -129,6 +130,9 @@ def run(payload: dict[str, Any]) -> None:
             period_start=start.isoformat(),
             period_end=end.isoformat(),
         )
+        meta = dict(slide_data.get("meta") or {})
+        meta["report_type"] = report_type
+        slide_data["meta"] = meta
         progress.step("normalise").done("slide_data ready")
 
         progress.step("build").start("Code Interpreter")
@@ -136,12 +140,14 @@ def run(payload: dict[str, Any]) -> None:
         # Canonical tables are for audit/facts; strip before Code Interpreter upload.
         slide_data.pop("_canonical", None)
         with tempfile.TemporaryDirectory() as tmp:
-            out_pptx = Path(tmp) / "qbr.pptx"
+            out_name = "sbr.pptx" if report_type == "sbr" else "qbr.pptx"
+            out_pptx = Path(tmp) / out_name
             build_result = build_deck(
                 slide_data,
                 out_pptx=out_pptx,
                 profile=None,
                 prefer_fallback=prefer_fallback,
+                report_type=report_type,
             )
             progress.step("build").done(
                 f"slides={build_result['slide_count']} mode={build_result['build_mode']}"
@@ -157,6 +163,7 @@ def run(payload: dict[str, Any]) -> None:
                 insufficient_sections=list(build_result["insufficient_sections"]),
                 build_mode=str(build_result["build_mode"]),
                 slide_data=slide_data,
+                report_type=report_type,
             )
             result["execution_mode"] = settings.EXECUTION_MODE
             progress.step("publish").done(result["s3_key"].rsplit("/", 1)[-1])

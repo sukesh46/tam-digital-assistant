@@ -11,7 +11,7 @@ from typing import Any
 from agent.pipeline.build.fallback import SECTION_PLAN, SectionSpec
 
 ROOT = Path(__file__).resolve().parents[3]
-_HELPERS = ROOT / "skills" / "qbr-deck-builder" / "scripts" / "build_helpers.py"
+_HELPERS = ROOT / "skills" / "_shared" / "scripts" / "build_helpers.py"
 
 
 def _choose_form(profile: dict[str, Any], kind: str) -> str:

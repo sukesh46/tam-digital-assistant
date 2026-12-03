@@ -123,3 +123,20 @@ Finding: the attached skill and helpers reproduce the reference deck but do not 
 - MicroVM poll writes a heartbeat every cycle; deadline = waves × timeout × attempts + margin.
 - Progress: `account_done` ADD `accounts_done` + `account_status` map; collect steps warn/fail from real unit outcomes.
 - `deploy/bench_collect.py --dry-run` for CI; live mode gated by `--i-confirm-live`.
+
+## Phase 4 cross-account references (2026-12-04)
+- Package `agent/pipeline/xref/`: pure extractors (ARN / policy / named fields only — never bare 12-digit free-text), `XRef` + `EvidencePtr`, classification ladder (`self` → `in_scope` → `same_org_out_of_scope` → `external_org` → `aws_owned` → `unknown`).
+- `config/aws_owned_accounts.json` ships empty (`# TODO(input-needed)`); do not invent AWS-owned IDs.
+- Collectors: network describes (peering, TGW attachments, SG UserId pairs, VPC endpoints) + RAM (`OTHER-ACCOUNTS`) + Organizations `ListAccounts` (when usable). Inventory harvests ARN account segments with zero extra calls and folds them into `cross_account` after concurrent collection.
+- New source key `cross_account` (SOURCE_KEYS now 8). Canonical table `cross_account.refs`; slide section groups by destination+kind; facts summarise outside-selection links.
+- `XREF_POLICY_SAMPLE_CAP` default 0 (per-resource policy sampling off).
+- ASSUMPTION: ARN partitions `aws-us-gov` / `aws-cn` parse but production labelling is commercial `aws` only.
+- ASSUMPTION: RAM control-plane client uses the session home region.
+- **IAM (approved for templates 2026-12-04):** added explicit actions on `infra/05-readonly.yaml` and `infra/20-customer-readonly.yaml`: `ec2:DescribeVpcPeeringConnections`, `DescribeTransitGatewayAttachments`, `DescribeSecurityGroups`, `DescribeVpcEndpoints`, `DescribeNatGateways`, `DescribeAddresses`, `elasticloadbalancing:DescribeLoadBalancers`, `ram:GetResourceShares`, `ram:ListPrincipals`. No wildcards. Blast radius: every customer account that trusts `AivarTAM-ReadOnly-Review` gains read of peering/TGW/SG/VPCE/NAT/EIP/ELB/RAM metadata across Regions the role can reach; no write/mutate; NAT/EIP/ELB are for QBR Tier B network slides and are unused by the Phase 4 collector today. **Live stack/customer redeploy still waits on the owner's deploy run** (not applied from the agent).
+
+## Phase 5 report types SBR and QBR (2026-12-04)
+- Registry `agent/pipeline/reports.py`: `sbr` (default) and `qbr`. API `POST /jobs` accepts `report_type`; invalid → `invalid_report_type`. Job row + runtime payload carry it; S3 key `jobs/<id>/<SBR|QBR>_<customer>_<period>.pptx`.
+- `git mv skills/qbr-deck-builder → skills/sbr-deck-builder` (it always built the SBR). Shared refs/helpers under `skills/_shared/`. New `skills/qbr-deck-builder/` for the real QBR; Sample QBR.html copied into `assets/reference/` (source snapshot left in `aivar-tam-agentic-aid-1/`).
+- # ASSUMPTION: QBR reuses `sbr-deck-builder/assets/template.pptx` master until a dedicated QBR template is supplied (open question 1).
+- QBR v1 plan = Tier A+B only; Tier C (Marketplace/GenAI/Partner-Led Support/funding narrative/DIY playbook/network diagram) deferred. Golden test pins SBR `build_plan` section order/titles unchanged.
+- Skill script paths keep thin shims to `_shared/scripts/build_helpers.py` so public helper names stay stable.

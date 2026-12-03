@@ -27,6 +27,14 @@ INVENTORY_HOW = "Confirm the read-only role can describe compute resources in ac
 SECURITY = "IAM security posture could not be collected for the selected accounts."
 SECURITY_HOW = "Confirm the read-only role can call IAM summary and credential report APIs."
 
+CROSS_ACCOUNT = (
+    "Cross-account network references could not be collected for the selected accounts."
+)
+CROSS_ACCOUNT_HOW = (
+    "Confirm the read-only role can describe VPC peering, transit gateway attachments, "
+    "security groups, VPC endpoints, and RAM shares in active Regions."
+)
+
 DENIED = "The review role does not have permission to read this source."
 DENIED_HOW = "Ask the customer to update the read-only review role."
 
@@ -41,6 +49,7 @@ SOURCE_HOW: dict[str, str] = {
     "support": SUPPORT_HOW,
     "inventory": INVENTORY_HOW,
     "security": SECURITY_HOW,
+    "cross_account": CROSS_ACCOUNT_HOW,
 }
 
 SOURCE_INSUFFICIENT: dict[str, str] = {
@@ -51,4 +60,5 @@ SOURCE_INSUFFICIENT: dict[str, str] = {
     "support": SUPPORT,
     "inventory": INVENTORY,
     "security": SECURITY,
+    "cross_account": CROSS_ACCOUNT,
 }

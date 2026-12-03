@@ -355,13 +355,17 @@ def merge_source_parts(
             out["data"]["total_monthly_savings_usd"] = total
         return out
     if key == "inventory":
-        return merge_list_field_parts(parts, list_keys=("ec2_rows", "data_rows"))
+        return merge_list_field_parts(
+            parts, list_keys=("ec2_rows", "data_rows", "arn_refs")
+        )
     if key == "support":
         return merge_list_field_parts(parts, list_keys=("cases",))
     if key == "security":
         return merge_list_field_parts(parts, list_keys=("rows", "users"))
     if key == "trusted_advisor":
         return merge_list_field_parts(parts, list_keys=("items",))
+    if key == "cross_account":
+        return merge_list_field_parts(parts, list_keys=("refs",))
     # Fallback: first ok data (should not happen for known keys)
     status, reason, how, per_account = _combine_status(parts)
     data = next((p.get("data") or {} for p in parts if p.get("status") == "ok"), {})

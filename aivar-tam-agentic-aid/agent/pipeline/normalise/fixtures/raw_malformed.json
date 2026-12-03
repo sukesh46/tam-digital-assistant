@@ -35,5 +35,15 @@
     "status": "insufficient",
     "reason": "IAM security posture could not be collected for the selected accounts.",
     "how_to_enable": "Confirm the read-only role can call IAM summary and credential report APIs."
+  },
+  "cross_account": {
+    "status": "ok",
+    "data": {
+      "refs": [],
+      "per_account_status": {
+        "111122223333": "ok"
+      },
+      "org_list_status": "unavailable"
+    }
   }
 }

@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = ROOT / "skills" / "qbr-deck-builder" / "scripts" / "build_helpers.py"
-TEMPLATE = ROOT / "skills" / "qbr-deck-builder" / "assets" / "template.pptx"
+HELPERS = ROOT / "skills" / "_shared" / "scripts" / "build_helpers.py"
+TEMPLATE = ROOT / "skills" / "sbr-deck-builder" / "assets" / "template.pptx"
 
 
 def _load_helpers():

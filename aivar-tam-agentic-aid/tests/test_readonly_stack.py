@@ -45,10 +45,35 @@ def test_readonly_role_least_privilege_actions() -> None:
         "cost-optimization-hub:List*",
         "support:DescribeCases",
         "ec2:DescribeInstances",
+        "ec2:DescribeVpcPeeringConnections",
+        "ec2:DescribeTransitGatewayAttachments",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeVpcEndpoints",
+        "ec2:DescribeNatGateways",
+        "ec2:DescribeAddresses",
+        "elasticloadbalancing:DescribeLoadBalancers",
+        "ram:GetResourceShares",
+        "ram:ListPrincipals",
         "iam:GetCredentialReport",
         "sts:GetCallerIdentity",
     ):
         assert required in actions
+    # Phase 4: pin the network/RAM action list exactly (no wildcards for these).
+    network_actions = {
+        "ec2:DescribeVpcPeeringConnections",
+        "ec2:DescribeTransitGatewayAttachments",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeVpcEndpoints",
+        "ec2:DescribeNatGateways",
+        "ec2:DescribeAddresses",
+        "elasticloadbalancing:DescribeLoadBalancers",
+        "ram:GetResourceShares",
+        "ram:ListPrincipals",
+    }
+    assert network_actions <= actions
+    assert not any(
+        a.startswith("ec2:") and "*" in a for a in actions
+    ), "keep ec2 actions explicit (no wildcards)"
     # Must not use AWS managed ReadOnlyAccess
     assert "ManagedPolicyArns" not in role["Properties"]
     assume_pol = doc["Resources"]["OperatorAssumePolicy"]["Properties"]["PolicyDocument"]

@@ -30,7 +30,7 @@ def test_all_ok_fixture_validates() -> None:
     assert model.cost.status == "ok"
     assert model.meta.customer == "Acme"
     assert "Total" in model.cost.data["monthly"]["series"]
-    assert len(model.coverage.data["rows"]) == 7
+    assert len(model.coverage.data["rows"]) == 8
     # money pre-formatted in table cells
     assert model.cost.data["by_account"]["rows"][0][1].startswith("$")
 
@@ -53,6 +53,7 @@ def test_all_insufficient_fixture() -> None:
         model.support,
         model.inventory,
         model.security,
+        model.cross_account,
     ):
         assert section.status == "insufficient"
         assert section.reason
@@ -126,6 +127,7 @@ def test_every_ok_section_has_facts() -> None:
         model.trusted_advisor,
         model.security,
         model.support,
+        model.cross_account,
         model.coverage,
     ):
         assert section.facts, f"{section} missing facts"

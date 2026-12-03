@@ -11,8 +11,9 @@ from typing import Any, Literal
 from agent.pipeline.build.fallback import expected_slides_for, fallback_snippet
 from agent.pipeline.build.interpreter import InterpreterSession, upload_build_inputs
 from agent.pipeline.build.model_client import generate_fenced_python
-from agent.pipeline.build.plan import build_plan, plan_as_prompt_lines
+from agent.pipeline.build.plan import plan_as_prompt_lines
 from agent.pipeline.build.prompts import fenced_instruction, system_prompt, user_prompt_for_section
+from agent.pipeline.reports import build_plan_for, get_report
 from config.settings import load_settings
 
 log = logging.getLogger(__name__)
@@ -20,20 +21,22 @@ log = logging.getLogger(__name__)
 BuildMode = Literal["model", "fallback", "mixed"]
 
 ROOT = Path(__file__).resolve().parents[3]
-SKILL_ROOT = ROOT / "skills" / "qbr-deck-builder"
+# Deprecated alias: prefer report registry skill_dir (Phase 5).
+SKILL_ROOT = ROOT / "skills" / "sbr-deck-builder"
 
 
-def _load_inline_skill() -> str:
+def _load_inline_skill(skill_dir: Path) -> str:
+    shared = skill_dir.parent / "_shared" / "references"
     parts = [
-        (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8"),
-        (SKILL_ROOT / "references" / "deck-structure.md").read_text(encoding="utf-8"),
-        (SKILL_ROOT / "references" / "python-pptx-rules.md").read_text(encoding="utf-8"),
-        (SKILL_ROOT / "references" / "insufficient-data.md").read_text(encoding="utf-8"),
-        (SKILL_ROOT / "references" / "facts-and-insights.md").read_text(encoding="utf-8"),
-        (SKILL_ROOT / "references" / "visual-selection.md").read_text(encoding="utf-8"),
+        (skill_dir / "SKILL.md").read_text(encoding="utf-8"),
+        (skill_dir / "references" / "deck-structure.md").read_text(encoding="utf-8"),
+        (skill_dir / "references" / "python-pptx-rules.md").read_text(encoding="utf-8"),
+        (shared / "insufficient-data.md").read_text(encoding="utf-8"),
+        (shared / "facts-and-insights.md").read_text(encoding="utf-8"),
+        (skill_dir / "references" / "visual-selection.md").read_text(encoding="utf-8"),
     ]
     # Trim data-contract — keep first ~120 lines
-    dc = (SKILL_ROOT / "references" / "data-contract.md").read_text(encoding="utf-8")
+    dc = (shared / "data-contract.md").read_text(encoding="utf-8")
     parts.append("\n".join(dc.splitlines()[:120]))
     return "\n\n".join(parts)
 
@@ -109,6 +112,7 @@ def build_deck(
     profile: str | None = None,
     prefer_fallback: bool | None = None,
     max_model_retries: int = 2,
+    report_type: str | None = None,
 ) -> dict[str, Any]:
     """
     Upload inputs to Code Interpreter, build section-by-section, download pptx.
@@ -118,11 +122,14 @@ def build_deck(
     settings = load_settings()
     if prefer_fallback is None:
         prefer_fallback = settings.DECK_PREFER_FALLBACK == "1"
-    template = SKILL_ROOT / "assets" / "template.pptx"
-    helpers = SKILL_ROOT / "scripts" / "build_helpers.py"
-    skill_text = _load_inline_skill() if settings.SKILL_MODE == "inline" else ""
+    report = get_report(report_type)
+    template = report.template_path
+    helpers = report.shared_dir / "scripts" / "build_helpers.py"
+    skill_text = (
+        _load_inline_skill(report.skill_dir) if settings.SKILL_MODE == "inline" else ""
+    )
     sys_p = system_prompt(skill_text=skill_text)
-    plan = build_plan(slide_data)
+    plan = build_plan_for(report.id, slide_data)
 
     session = InterpreterSession(profile=profile)
     used_fallback = 0
@@ -202,14 +209,20 @@ def build_deck(
                             for prior in plan:
                                 if prior.key == section.key:
                                     break
-                                session.execute(fallback_snippet(prior.key, slide_data))
+                                session.execute(
+                                    fallback_snippet(
+                                        prior.key, slide_data, report_type=report.id
+                                    )
+                                )
                                 used_fallback += 1
                             before = _slide_count(session)
                 if snippet is None:
                     source = "fallback"
 
             if source == "fallback":
-                snippet = fallback_snippet(section.key, slide_data)
+                snippet = fallback_snippet(
+                    section.key, slide_data, report_type=report.id
+                )
                 out = session.execute(snippet)
                 if "Traceback" in out:
                     log.error("fallback failed section=%s out=%s", section.key, out[:800])
@@ -229,7 +242,9 @@ def build_deck(
                 after,
             )
             if gained < 1:
-                session.execute(fallback_snippet(section.key, slide_data))
+                session.execute(
+                    fallback_snippet(section.key, slide_data, report_type=report.id)
+                )
                 used_fallback += 1
 
         final_count = _slide_count(session)
@@ -242,14 +257,18 @@ def build_deck(
             used_model = 0
             used_fallback = 0
             for section in plan:
-                session.execute(fallback_snippet(section.key, slide_data))
+                session.execute(
+                    fallback_snippet(section.key, slide_data, report_type=report.id)
+                )
                 used_fallback += 1
             final_count = _slide_count(session)
 
+        out_name = out_pptx.name or f"{report.filename_stem.lower()}.pptx"
         check_out = session.execute(
-            "prune_empty_placeholders()\nprint(check_deck())\nsave_deck('qbr.pptx')\n"
+            "prune_empty_placeholders()\n"
+            f"print(check_deck())\nsave_deck({out_name!r})\n"
         )
-        pptx_bytes = session.get_binary("qbr.pptx")
+        pptx_bytes = session.get_binary(out_name)
         out_pptx.parent.mkdir(parents=True, exist_ok=True)
         out_pptx.write_bytes(pptx_bytes)
 

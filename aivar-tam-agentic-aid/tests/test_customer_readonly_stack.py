@@ -60,9 +60,31 @@ def test_customer_readonly_least_privilege_and_external_id_trust() -> None:
         "cost-optimization-hub:List*",
         "support:DescribeCases",
         "ec2:DescribeInstances",
+        "ec2:DescribeVpcPeeringConnections",
+        "ec2:DescribeTransitGatewayAttachments",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeVpcEndpoints",
+        "ec2:DescribeNatGateways",
+        "ec2:DescribeAddresses",
+        "elasticloadbalancing:DescribeLoadBalancers",
+        "ram:GetResourceShares",
+        "ram:ListPrincipals",
         "iam:GetCredentialReport",
         "organizations:ListAccounts",
         "organizations:DescribeOrganization",
         "sts:GetCallerIdentity",
     ):
         assert required in actions
+    network_actions = {
+        "ec2:DescribeVpcPeeringConnections",
+        "ec2:DescribeTransitGatewayAttachments",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeVpcEndpoints",
+        "ec2:DescribeNatGateways",
+        "ec2:DescribeAddresses",
+        "elasticloadbalancing:DescribeLoadBalancers",
+        "ram:GetResourceShares",
+        "ram:ListPrincipals",
+    }
+    assert network_actions <= actions
+    assert not any(a.startswith("ec2:") and "*" in a for a in actions)

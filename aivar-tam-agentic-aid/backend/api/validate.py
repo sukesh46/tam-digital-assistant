@@ -6,6 +6,7 @@ import re
 from datetime import date
 from typing import Any
 
+from agent.pipeline.reports import DEFAULT_REPORT_TYPE, normalize_report_type
 from backend.api.portfolio import CustomerRef
 from config.settings import load_settings
 
@@ -57,6 +58,7 @@ def validate_job_payload(
     customers: list[CustomerRef],
     max_accounts: int | None = None,
     max_months: int | None = None,
+    report_type: str | None = None,
 ) -> dict[str, Any]:
     """Layers (a)+(b). Raises ValidationError with http_status 400 or 403."""
     settings = load_settings()
@@ -66,6 +68,15 @@ def validate_job_payload(
         else settings.MAX_ACCOUNTS_PER_JOB
     )
     max_months = max_months if max_months is not None else settings.MAX_MONTHS
+
+    try:
+        resolved_report_type = normalize_report_type(report_type)
+    except ValueError:
+        raise ValidationError(
+            f"report_type must be 'sbr' or 'qbr' (default '{DEFAULT_REPORT_TYPE}')",
+            http_status=400,
+            code="invalid_report_type",
+        ) from None
 
     # --- portfolio customer (b, first) ---
     by_id = {c.customer_id: c for c in customers}
@@ -213,4 +224,5 @@ def validate_job_payload(
         "management_id": mgmt,
         "member_account_ids": list(members),
         "period": {"start": start.isoformat(), "end": end.isoformat()},
+        "report_type": resolved_report_type,
     }

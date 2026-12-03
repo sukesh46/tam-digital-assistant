@@ -49,7 +49,7 @@ def join_b64(chunks: list[str]) -> bytes:
 
 
 def template_pptx_path(root: Path = ROOT) -> Path:
-    return root / "skills" / "qbr-deck-builder" / "assets" / "template.pptx"
+    return root / "skills" / "sbr-deck-builder" / "assets" / "template.pptx"
 
 
 def check_tools() -> list[str]:

@@ -59,3 +59,4 @@ class SlideData(BaseModel):
     trusted_advisor: Section
     security: Section
     support: Section
+    cross_account: Section

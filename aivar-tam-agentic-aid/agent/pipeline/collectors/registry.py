@@ -23,6 +23,7 @@ SOURCES: tuple[SourceSpec, ...] = (
     SourceSpec("support", "Support cases", "per-account"),
     SourceSpec("inventory", "Inventory", "per-account"),
     SourceSpec("security", "Security posture", "per-account"),
+    SourceSpec("cross_account", "Cross-account references", "per-account"),
 )
 
 SOURCE_KEYS: tuple[str, ...] = tuple(s.key for s in SOURCES)

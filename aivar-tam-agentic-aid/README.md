@@ -14,7 +14,7 @@ phase order in section 23; stop and report after each phase.
 
 ## Layout
 
-- `skills/qbr-deck-builder/` — skill contract (do not rewrite helpers/API names)
+- `skills/sbr-deck-builder/` — SBR skill (today's deck); `skills/qbr-deck-builder/` — QBR v1; shared helpers in `skills/_shared/` (do not rewrite helper API names)
 - `config/settings.py` — only module that reads environment variables
 - `backend/api/` — API Lambda
 - `agent/` — AgentCore Runtime container + pipeline

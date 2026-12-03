@@ -89,5 +89,30 @@
       "rows": [["111122223333", "1", "false", "present", "3"]],
       "per_account_status": { "111122223333": "ok" }
     }
+  },
+  "cross_account": {
+    "status": "ok",
+    "data": {
+      "refs": [
+        {
+          "src_account": "111122223333",
+          "src_resource": "pcx-abc",
+          "dst_account": "999988887777",
+          "via": "vpc_peering",
+          "kind": "external_org",
+          "evidence_ptr": {"s3_key": "jobs/x/raw/111122223333/cross_account/network/us-east-1.json", "json_pointer": "/VpcPeeringConnections/0/AccepterVpcInfo/OwnerId"}
+        },
+        {
+          "src_account": "111122223333",
+          "src_resource": "sg-1",
+          "dst_account": "444455556666",
+          "via": "security_group",
+          "kind": "unknown",
+          "evidence_ptr": {"s3_key": "jobs/x/raw/111122223333/cross_account/network/us-east-1.json", "json_pointer": "/SecurityGroups/0/IpPermissions/0/UserIdGroupPairs/0/UserId"}
+        }
+      ],
+      "per_account_status": { "111122223333": "ok" },
+      "org_list_status": "unavailable"
+    }
   }
 }

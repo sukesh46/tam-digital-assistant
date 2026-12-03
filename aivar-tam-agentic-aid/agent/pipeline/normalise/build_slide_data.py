@@ -13,6 +13,7 @@ from agent.pipeline.normalise.facts import (
     build_commitment_facts,
     build_cost_facts,
     build_coverage_facts,
+    build_cross_account_facts,
     build_inventory_facts,
     build_optimization_facts,
     build_security_facts,
@@ -31,6 +32,7 @@ PRESENTATION_TABLE_ROWS = 12
 PRESENTATION_TOP_ACCOUNTS = 12
 PRESENTATION_TOP_RECS = 12
 PRESENTATION_TOP_SERVICES = 5
+PRESENTATION_XREF_GROUPS = 12
 
 
 def _now() -> str:
@@ -77,6 +79,8 @@ def _profile_for_section(section: dict[str, Any]) -> dict[str, Any]:
         rows = list((data.get("flagged") or {}).get("rows") or [])
     if "iam" in data:
         rows = list((data.get("iam") or {}).get("rows") or [])
+    if "by_destination" in data:
+        rows = list((data.get("by_destination") or {}).get("rows") or [])
     if "monthly" in data:
         series = dict((data.get("monthly") or {}).get("series") or {})
         categories = list((data.get("monthly") or {}).get("categories") or [])
@@ -344,6 +348,53 @@ def _build_security(section: dict[str, Any]) -> dict[str, Any]:
         return _envelope("error", reason=reasons.ERROR, how_to_enable=reasons.ERROR_HOW)
 
 
+def _group_xref_rows(refs: list[dict[str, Any]]) -> list[list[str]]:
+    """Group refs by destination account + kind (never raw item dumps)."""
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for ref in refs:
+        dst = str(ref.get("dst_account") or "")
+        kind = str(ref.get("kind") or "unknown")
+        via = str(ref.get("via") or "")
+        key = (dst, kind)
+        g = groups.setdefault(key, {"count": 0, "vias": set()})
+        g["count"] += 1
+        if via:
+            g["vias"].add(via)
+    ranked = sorted(
+        groups.items(),
+        key=lambda kv: (-kv[1]["count"], kv[0][0], kv[0][1]),
+    )
+    rows: list[list[str]] = []
+    for (dst, kind), g in ranked:
+        vias = ", ".join(sorted(g["vias"]))
+        rows.append([dst, kind, str(g["count"]), vias])
+    return rows
+
+
+def _build_cross_account(section: dict[str, Any]) -> dict[str, Any]:
+    if section["status"] != "ok":
+        return section
+    data = section.get("data") or {}
+    try:
+        refs = [r for r in (data.get("refs") or []) if isinstance(r, dict)]
+        grouped = _group_xref_rows(refs)
+        shown = grouped[:PRESENTATION_XREF_GROUPS]
+        out = {
+            "by_destination": {
+                "headers": ["Destination account", "Kind", "Links", "Via"],
+                "rows": shown,
+            },
+            "refs": refs,
+            "org_list_status": data.get("org_list_status") or "unavailable",
+            "_presentation_truncated": max(0, len(grouped) - len(shown)),
+        }
+        if data.get("per_account_status"):
+            out["per_account_status"] = data["per_account_status"]
+        return _envelope("ok", out, as_of=section.get("as_of"))
+    except Exception:  # noqa: BLE001
+        return _envelope("error", reason=reasons.ERROR, how_to_enable=reasons.ERROR_HOW)
+
+
 def _build_support(section: dict[str, Any]) -> dict[str, Any]:
     if section["status"] != "ok":
         return section
@@ -462,6 +513,7 @@ def build_slide_data(
     trusted_advisor = _build_trusted_advisor(base_sections["trusted_advisor"])
     security = _build_security(base_sections["security"])
     support = _build_support(base_sections["support"])
+    cross_account = _build_cross_account(base_sections["cross_account"])
 
     built = {
         "cost": cost,
@@ -471,6 +523,7 @@ def build_slide_data(
         "trusted_advisor": trusted_advisor,
         "security": security,
         "support": support,
+        "cross_account": cross_account,
     }
     executive = _build_executive(
         cost=cost,
@@ -581,6 +634,15 @@ def build_slide_data(
         ]
     else:
         support["facts"] = []
+
+    if cross_account["status"] == "ok":
+        xdata = cross_account.get("data") or {}
+        cross_account["facts"] = [
+            f.to_dict()
+            for f in build_cross_account_facts(refs=list(xdata.get("refs") or []))
+        ]
+    else:
+        cross_account["facts"] = []
 
     for key, section in built.items():
         section["profile"] = _profile_for_section(section)

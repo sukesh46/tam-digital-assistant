@@ -45,6 +45,7 @@ def dry_run(*, accounts: int, global_workers: int, per_account: int) -> dict:
         "inventory": 50,
         "security": 25,
         "trusted_advisor": 35,
+        "cross_account": 45,
     }
     items: list[WorkItem] = []
     for i in range(accounts):

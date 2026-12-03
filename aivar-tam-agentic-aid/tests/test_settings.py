@@ -42,6 +42,7 @@ _ENV_KEYS = (
     "COLLECT_SFN_TASK_ATTEMPTS",
     "COLLECT_MAX_PAGES",
     "IAM_REPORT_DEADLINE_SECONDS",
+    "XREF_POLICY_SAMPLE_CAP",
     "MAX_MONTHS",
     "DEFAULT_TAM_ID",
     "OWNER_TAG",
@@ -98,6 +99,7 @@ def test_v2_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.COLLECT_DEADLINE_SECONDS == 600
     assert s.COLLECT_MAX_PAGES == 100
     assert s.IAM_REPORT_DEADLINE_SECONDS == 60
+    assert s.XREF_POLICY_SAMPLE_CAP == 0
     assert s.MAX_MONTHS == 12
     assert s.DEFAULT_TAM_ID == "tam-test-001"
     assert s.OWNER_TAG == "Sukesh"
@@ -206,6 +208,7 @@ def test_env_example_documents_v2_knobs() -> None:
         "COLLECT_DEADLINE_SECONDS",
         "COLLECT_MAX_PAGES",
         "IAM_REPORT_DEADLINE_SECONDS",
+        "XREF_POLICY_SAMPLE_CAP",
         "MAX_MONTHS",
         "DEFAULT_TAM_ID",
         "EXTERNAL_ID_PARAM_PREFIX",
@@ -226,15 +229,22 @@ def test_gitignore_keeps_secrets_and_template_exception() -> None:
     assert ".env" in text
     assert "*.pem" in text
     assert "node_modules/" in text
-    assert "!skills/qbr-deck-builder/assets/template.pptx" in text
+    assert "!skills/sbr-deck-builder/assets/template.pptx" in text
 
 
 def test_v2_skill_bundle_present() -> None:
-    skill = ROOT / "skills" / "qbr-deck-builder"
-    assert (skill / "SKILL.md").is_file()
-    assert (skill / "scripts" / "build_helpers.py").is_file()
-    assert (skill / "references" / "facts-and-insights.md").is_file()
-    assert (skill / "references" / "visual-selection.md").is_file()
-    helpers = (skill / "scripts" / "build_helpers.py").read_text(encoding="utf-8")
+    sbr = ROOT / "skills" / "sbr-deck-builder"
+    qbr = ROOT / "skills" / "qbr-deck-builder"
+    shared = ROOT / "skills" / "_shared"
+    assert (sbr / "SKILL.md").is_file()
+    assert (qbr / "SKILL.md").is_file()
+    assert (shared / "scripts" / "build_helpers.py").is_file()
+    assert (shared / "references" / "facts-and-insights.md").is_file()
+    assert (sbr / "references" / "visual-selection.md").is_file()
+    assert (qbr / "references" / "visual-selection.md").is_file()
+    helpers = (shared / "scripts" / "build_helpers.py").read_text(encoding="utf-8")
     assert "def choose_form(" in helpers
     assert "def slide_table_paged(" in helpers
+    # Skill script paths are thin shims to _shared
+    assert (sbr / "scripts" / "build_helpers.py").is_file()
+    assert (qbr / "scripts" / "build_helpers.py").is_file()

@@ -14,6 +14,10 @@ from agent.pipeline.collectors.aws_calls import make_client
 from agent.pipeline.collectors.commitments import collect_commitments
 from agent.pipeline.collectors.cost_explorer import collect_cost
 from agent.pipeline.collectors.cost_opt_hub import collect_optimization
+from agent.pipeline.collectors.cross_account import (
+    classify_arn_refs,
+    collect_cross_account,
+)
 from agent.pipeline.collectors.iam_security import collect_security
 from agent.pipeline.collectors.inventory import collect_inventory
 from agent.pipeline.collectors.support_cases import collect_support
@@ -235,8 +239,32 @@ def collect_account(
         "security": lambda: _to_dict(
             collect_security(client_factory=iam, account_ids=[account_id])
         ),
+        "cross_account": lambda: _to_dict(
+            collect_cross_account(
+                session_factory=lambda _a: session,
+                account_ids=[account_id],
+                home_region=settings.AWS_REGION,
+                selected_accounts=[account_id],
+            )
+        ),
     }
     sources = _run_sources_concurrent(account_id=account_id, source_fns=source_fns)
+    # Zero-extra-call ARN harvest from inventory → fold into cross_account.
+    inv = sources.get("inventory") or {}
+    xa = sources.get("cross_account") or {}
+    if inv.get("status") == "ok" and xa.get("status") == "ok":
+        arn_refs = list((inv.get("data") or {}).get("arn_refs") or [])
+        if arn_refs:
+            classified = classify_arn_refs(
+                arn_refs,
+                scanned_account=account_id,
+                selected_accounts=[account_id],
+                org_account_ids=None,
+            )
+            xa_data = dict(xa.get("data") or {})
+            xa_data["refs"] = list(xa_data.get("refs") or []) + classified
+            xa = {**xa, "data": xa_data}
+            sources["cross_account"] = xa
     unit_status = derive_unit_status(sources)
     envelope = {
         "kind": "collect_account",

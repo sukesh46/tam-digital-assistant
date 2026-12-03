@@ -27,7 +27,7 @@ frontend/dist/
 # Build / run artefacts
 /out/
 *.pptx
-!skills/qbr-deck-builder/assets/template.pptx
+!skills/sbr-deck-builder/assets/template.pptx
 
 # OS / IDE
 .DS_Store

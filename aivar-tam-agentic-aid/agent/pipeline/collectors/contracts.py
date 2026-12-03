@@ -70,6 +70,35 @@ CACHE_CLUSTERS_RESULT = "CacheClusters"
 CACHE_CLUSTERS_TOKEN_OUT = "Marker"
 CACHE_CLUSTERS_TOKEN_IN = "Marker"
 
+# ---- Cross-account / network (Phase 4) ---------------------------------------
+EC2_PEERING_RESULT = "VpcPeeringConnections"
+EC2_PEERING_TOKEN_OUT = "NextToken"
+EC2_PEERING_TOKEN_IN = "NextToken"
+
+EC2_TGW_ATTACH_RESULT = "TransitGatewayAttachments"
+EC2_TGW_ATTACH_TOKEN_OUT = "NextToken"
+EC2_TGW_ATTACH_TOKEN_IN = "NextToken"
+
+EC2_SG_RESULT = "SecurityGroups"
+EC2_SG_TOKEN_OUT = "NextToken"
+EC2_SG_TOKEN_IN = "NextToken"
+
+EC2_VPCE_RESULT = "VpcEndpoints"
+EC2_VPCE_TOKEN_OUT = "NextToken"
+EC2_VPCE_TOKEN_IN = "NextToken"
+
+RAM_SHARES_RESULT = "resourceShares"
+RAM_SHARES_TOKEN_OUT = "nextToken"
+RAM_SHARES_TOKEN_IN = "nextToken"
+
+RAM_PRINCIPALS_RESULT = "principals"
+RAM_PRINCIPALS_TOKEN_OUT = "nextToken"
+RAM_PRINCIPALS_TOKEN_IN = "nextToken"
+
+ORGS_ACCOUNTS_RESULT = "Accounts"
+ORGS_ACCOUNTS_TOKEN_OUT = "NextToken"
+ORGS_ACCOUNTS_TOKEN_IN = "NextToken"
+
 
 CONTRACTS: tuple[ApiCallContract, ...] = (
     ApiCallContract(
@@ -261,6 +290,110 @@ CONTRACTS: tuple[ApiCallContract, ...] = (
         token_in="NextPageToken",
         token_out="NextPageToken",
         result_key="DimensionValues",
+    ),
+    ApiCallContract(
+        id="ec2.describe_vpc_peering_connections",
+        service="ec2",
+        operation="DescribeVpcPeeringConnections",
+        request_params=frozenset({"NextToken", "MaxResults"}),
+        response_paths=(
+            EC2_PEERING_RESULT,
+            f"{EC2_PEERING_RESULT}.[].RequesterVpcInfo.OwnerId",
+            f"{EC2_PEERING_RESULT}.[].AccepterVpcInfo.OwnerId",
+            EC2_PEERING_TOKEN_OUT,
+        ),
+        token_in=EC2_PEERING_TOKEN_IN,
+        token_out=EC2_PEERING_TOKEN_OUT,
+        result_key=EC2_PEERING_RESULT,
+    ),
+    ApiCallContract(
+        id="ec2.describe_transit_gateway_attachments",
+        service="ec2",
+        operation="DescribeTransitGatewayAttachments",
+        request_params=frozenset({"NextToken", "MaxResults"}),
+        response_paths=(
+            EC2_TGW_ATTACH_RESULT,
+            f"{EC2_TGW_ATTACH_RESULT}.[].ResourceOwnerId",
+            f"{EC2_TGW_ATTACH_RESULT}.[].TransitGatewayOwnerId",
+            EC2_TGW_ATTACH_TOKEN_OUT,
+        ),
+        token_in=EC2_TGW_ATTACH_TOKEN_IN,
+        token_out=EC2_TGW_ATTACH_TOKEN_OUT,
+        result_key=EC2_TGW_ATTACH_RESULT,
+    ),
+    ApiCallContract(
+        id="ec2.describe_security_groups",
+        service="ec2",
+        operation="DescribeSecurityGroups",
+        request_params=frozenset({"NextToken", "MaxResults"}),
+        response_paths=(
+            EC2_SG_RESULT,
+            f"{EC2_SG_RESULT}.[].IpPermissions.[].UserIdGroupPairs.[].UserId",
+            EC2_SG_TOKEN_OUT,
+        ),
+        token_in=EC2_SG_TOKEN_IN,
+        token_out=EC2_SG_TOKEN_OUT,
+        result_key=EC2_SG_RESULT,
+    ),
+    ApiCallContract(
+        id="ec2.describe_vpc_endpoints",
+        service="ec2",
+        operation="DescribeVpcEndpoints",
+        request_params=frozenset({"NextToken", "MaxResults"}),
+        response_paths=(
+            EC2_VPCE_RESULT,
+            f"{EC2_VPCE_RESULT}.[].OwnerId",
+            EC2_VPCE_TOKEN_OUT,
+        ),
+        token_in=EC2_VPCE_TOKEN_IN,
+        token_out=EC2_VPCE_TOKEN_OUT,
+        result_key=EC2_VPCE_RESULT,
+    ),
+    ApiCallContract(
+        id="ram.get_resource_shares",
+        service="ram",
+        operation="GetResourceShares",
+        request_params=frozenset(
+            {"resourceOwner", "nextToken", "maxResults"}
+        ),
+        response_paths=(
+            RAM_SHARES_RESULT,
+            f"{RAM_SHARES_RESULT}.[].owningAccountId",
+            RAM_SHARES_TOKEN_OUT,
+        ),
+        token_in=RAM_SHARES_TOKEN_IN,
+        token_out=RAM_SHARES_TOKEN_OUT,
+        result_key=RAM_SHARES_RESULT,
+    ),
+    ApiCallContract(
+        id="ram.list_principals",
+        service="ram",
+        operation="ListPrincipals",
+        request_params=frozenset(
+            {"resourceOwner", "nextToken", "maxResults"}
+        ),
+        response_paths=(
+            RAM_PRINCIPALS_RESULT,
+            f"{RAM_PRINCIPALS_RESULT}.[].id",
+            RAM_PRINCIPALS_TOKEN_OUT,
+        ),
+        token_in=RAM_PRINCIPALS_TOKEN_IN,
+        token_out=RAM_PRINCIPALS_TOKEN_OUT,
+        result_key=RAM_PRINCIPALS_RESULT,
+    ),
+    ApiCallContract(
+        id="organizations.list_accounts",
+        service="organizations",
+        operation="ListAccounts",
+        request_params=frozenset({"NextToken", "MaxResults"}),
+        response_paths=(
+            ORGS_ACCOUNTS_RESULT,
+            f"{ORGS_ACCOUNTS_RESULT}.[].Id",
+            ORGS_ACCOUNTS_TOKEN_OUT,
+        ),
+        token_in=ORGS_ACCOUNTS_TOKEN_IN,
+        token_out=ORGS_ACCOUNTS_TOKEN_OUT,
+        result_key=ORGS_ACCOUNTS_RESULT,
     ),
 )
 

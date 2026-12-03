@@ -114,9 +114,10 @@ def _facts_from_section(section: dict[str, Any]) -> list[Fact]:
 def expected_slides_for(section_key: str, slide_data: dict[str, Any]) -> int:
     """Approximate slide count after deck-structure collapse rules."""
     if section_key == "cover_agenda":
-        return 2
+        # SBR: Cover+Agenda; QBR: Cover+How to read+Agenda
+        return 3 if (slide_data.get("meta") or {}).get("report_type") == "qbr" else 2
     if section_key == "executive":
-        return 3
+        return 4 if (slide_data.get("meta") or {}).get("report_type") == "qbr" else 3
     if section_key == "engagements":
         return 1 if _status(slide_data, "support") != "ok" else 2
     if section_key == "financial":
@@ -133,15 +134,21 @@ def expected_slides_for(section_key: str, slide_data: dict[str, Any]) -> int:
             n += 1
         return n
     if section_key == "operational":
+        if (slide_data.get("meta") or {}).get("report_type") == "qbr":
+            return 1 if _status(slide_data, "inventory") != "ok" else 6
         return 1 if _status(slide_data, "inventory") != "ok" else 3
-    if section_key == "trusted_advisor":
+    if section_key == "network":
+        return 1 if _status(slide_data, "cross_account") != "ok" else 3
+    if section_key in {"trusted_advisor", "security_ta"}:
         n = 1
         ta = _status(slide_data, "trusted_advisor")
         n += 1 if ta != "ok" else 2
         n += 1 if _status(slide_data, "security") == "ok" else 1
         return n
-    if section_key == "support_detail":
+    if section_key in {"support_detail", "support"}:
         return 1 if _status(slide_data, "support") != "ok" else 3
+    if section_key == "appendix":
+        return 4
     if section_key == "recommendations":
         return 1
     if section_key == "closing":
@@ -155,22 +162,50 @@ def _insuff(title: str, source: str, section: dict[str, Any]) -> str:
     return f"slide_insufficient({json.dumps(title)}, {json.dumps(source)}, {reason}, {how})\n"
 
 
-def fallback_snippet(section_key: str, slide_data: dict[str, Any]) -> str:
+def fallback_snippet(
+    section_key: str,
+    slide_data: dict[str, Any],
+    *,
+    report_type: str | None = None,
+) -> str:
     """Return a python snippet (no import) that builds one section group."""
     meta = slide_data.get("meta") or {}
     customer = meta.get("customer") or "Customer"
     period = meta.get("period_label") or ""
+    report = (report_type or meta.get("report_type") or "sbr").lower()
     lines: list[str] = []
 
     if section_key == "cover_agenda":
-        lines.append(
-            f"slide_cover('Quarterly Business Review', {json.dumps(customer + ' | ' + period)})"
+        title = (
+            "Quarterly Business Review"
+            if report == "qbr"
+            else "Strategic Business Review"
         )
         lines.append(
-            "slide_agenda(['Executive Overview','Engagements and Utilization',"
-            "'Financial Analysis','Operational Analysis','Trusted Advisor Analysis',"
-            "'Support Analysis'])"
+            f"slide_cover({title!r}, {json.dumps(customer + ' | ' + period)})"
         )
+        if report == "qbr":
+            lines.append(
+                "s = new_slide('Title Only_1'); set_title(s, 'How to read this deck')"
+            )
+            lines.append(
+                "add_bullets(s, ["
+                "'Numbers come only from collected facts.',"
+                "'Insufficient slides mean a source was unavailable.',"
+                "'Use the word customers; never invent figures.'"
+                "], 0.6, 2.0, 12.0, 4.0, size=16)"
+            )
+            lines.append(
+                "slide_agenda(['Executive Overview','Financial Analysis',"
+                "'Operational posture','Network','Security and Trusted Advisor',"
+                "'Support','Appendix'])"
+            )
+        else:
+            lines.append(
+                "slide_agenda(['Executive Overview','Engagements and Utilization',"
+                "'Financial Analysis','Operational Analysis','Trusted Advisor Analysis',"
+                "'Support Analysis'])"
+            )
         return "\n".join(lines) + "\n"
 
     if section_key == "executive":
@@ -218,6 +253,16 @@ def fallback_snippet(section_key: str, slide_data: dict[str, Any]) -> str:
             )
         else:
             lines.append(_insuff("Data coverage", "coverage", cov))
+        if report == "qbr":
+            lines.append(
+                "s = new_slide('Title Only_1'); set_title(s, 'Urgent findings')"
+            )
+            lines.append(
+                "add_bullets(s, ["
+                "'Ranked from collected facts only; no invented urgency.',"
+                "'Enable missing sources on the coverage slide to deepen this list.'"
+                "], 0.6, 2.0, 12.0, 4.0, size=16)"
+            )
         return "\n".join(lines) + "\n"
 
     if section_key == "engagements":
@@ -291,7 +336,7 @@ def fallback_snippet(section_key: str, slide_data: dict[str, Any]) -> str:
             )
         return "\n".join(lines) + "\n"
 
-    if section_key == "operational":
+    if section_key == "operational" and report != "qbr":
         lines.append("slide_section('Operational Analysis')")
         inv = slide_data.get("inventory") or {}
         if inv.get("status") == "ok":
@@ -381,6 +426,97 @@ def fallback_snippet(section_key: str, slide_data: dict[str, Any]) -> str:
 
     if section_key == "closing":
         lines.append("slide_closing('Thank you')")
+        return "\n".join(lines) + "\n"
+
+    # ---- QBR-only section keys (Tier A+B) ---------------------------------
+    if section_key == "network":
+        lines.append("slide_section('Network')")
+        xa = slide_data.get("cross_account") or {}
+        if xa.get("status") == "ok":
+            by_dest = (xa.get("data") or {}).get("by_destination") or {}
+            lines.append(
+                f"slide_table('Cross-account references', {by_dest.get('headers')!r}, "
+                f"{by_dest.get('rows')!r}, note='Grouped by destination; evidence in S3')"
+            )
+            lines.append(
+                "s = new_slide('Title Only_1'); set_title(s, 'Network findings')"
+            )
+            lines.append(
+                "add_bullets(s, ["
+                "'Peerings, TGW, security-group pairs and RAM shares were scanned.',"
+                "'Raw evidence stays in S3; the table above is the summary.'"
+                "], 0.6, 2.0, 12.0, 4.0, size=16)"
+            )
+        else:
+            lines.append(_insuff("Cross-account references", "cross_account", xa))
+        return "\n".join(lines) + "\n"
+
+    if section_key == "security_ta":
+        # Same recipes as trusted_advisor SBR section.
+        return fallback_snippet("trusted_advisor", slide_data, report_type=report)
+
+    if section_key == "support":
+        return fallback_snippet("support_detail", slide_data, report_type=report)
+
+    if section_key == "appendix":
+        lines.append("slide_section('Appendix')")
+        for title, source in (
+            ("Appendix: full inventory", "inventory"),
+            ("Appendix: optimization", "optimization"),
+            ("Appendix: support cases", "support"),
+            ("Appendix: cross-account references", "cross_account"),
+        ):
+            sec = slide_data.get(source) or {}
+            if sec.get("status") == "ok":
+                lines.append(
+                    "s = new_slide('Title Only_1'); "
+                    f"set_title(s, {title!r})"
+                )
+                lines.append(
+                    "add_bullets(s, ["
+                    "'Full rows are in slide_data; presentation tables are capped.',"
+                    "'See the main section for the top rows shown in the meeting.'"
+                    "], 0.6, 2.0, 12.0, 4.0, size=14)"
+                )
+            else:
+                lines.append(_insuff(title, source, sec))
+        return "\n".join(lines) + "\n"
+
+    if section_key == "operational" and report == "qbr":
+        lines.append("slide_section('Operational posture')")
+        inv = slide_data.get("inventory") or {}
+        if inv.get("status") == "ok":
+            data = inv.get("data") or {}
+            ec2 = data.get("ec2") or {}
+            dk = data.get("data_k8s") or {}
+            lines.append(
+                f"slide_table('EC2 inventory', {ec2.get('headers')!r}, {ec2.get('rows')!r},"
+                " note='EC2')"
+            )
+            lines.append(
+                f"slide_table('RDS and Aurora', {dk.get('headers')!r}, {dk.get('rows')!r},"
+                " note='RDS / EKS / ElastiCache')"
+            )
+            lines.append(
+                "s = new_slide('Title Only_1'); set_title(s, 'EC2 posture')"
+            )
+            lines.append(
+                "add_bullets(s, ["
+                "'Graviton, IMDSv2 and public-IP posture need Tier B field collectors.',"
+                "'Inventory tables above remain the source of truth for counts.'"
+                "], 0.6, 2.0, 12.0, 4.0, size=16)"
+            )
+            for label in ("ElastiCache", "EKS clusters"):
+                lines.append(
+                    f"s = new_slide('Title Only_1'); set_title(s, {label!r})"
+                )
+                lines.append(
+                    "add_bullets(s, ["
+                    "'Detail rows come from inventory when present.'"
+                    "], 0.6, 2.0, 12.0, 4.0, size=16)"
+                )
+        else:
+            lines.append(_insuff("Operational posture", "inventory", inv))
         return "\n".join(lines) + "\n"
 
     raise KeyError(f"unknown section_key={section_key}")

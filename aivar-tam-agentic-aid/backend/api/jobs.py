@@ -22,6 +22,7 @@ def create_job(
     customer_name: str,
     account_ids: list[str],
     period: dict[str, str],
+    report_type: str = "sbr",
 ) -> str:
     job_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
@@ -32,6 +33,7 @@ def create_job(
         "customer_name": customer_name,
         "account_ids": account_ids,
         "period": period,
+        "report_type": report_type,
         "status": "queued",
         "stage": "assume_roles",
         "percent": 0,

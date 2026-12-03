@@ -93,12 +93,21 @@ Resources:
                 Action:
                   - ec2:DescribeInstances
                   - ec2:DescribeRegions
+                  - ec2:DescribeVpcPeeringConnections
+                  - ec2:DescribeTransitGatewayAttachments
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeVpcEndpoints
+                  - ec2:DescribeNatGateways
+                  - ec2:DescribeAddresses
                   - rds:DescribeDBInstances
                   - rds:DescribeDBClusters
                   - eks:ListClusters
                   - eks:DescribeCluster
                   - elasticache:DescribeCacheClusters
                   - elasticache:DescribeReplicationGroups
+                  - elasticloadbalancing:DescribeLoadBalancers
+                  - ram:GetResourceShares
+                  - ram:ListPrincipals
                 Resource: "*"
               - Sid: IamSecurityRead
                 Effect: Allow

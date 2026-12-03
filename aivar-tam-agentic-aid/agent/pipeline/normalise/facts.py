@@ -579,6 +579,64 @@ def build_support_facts(*, cases: Sequence[dict[str, Any]]) -> list[Fact]:
     return facts
 
 
+def build_cross_account_facts(
+    *,
+    refs: Sequence[dict[str, Any]],
+) -> list[Fact]:
+    """Facts for the cross_account section (grouped; never raw item dumps)."""
+    facts: list[Fact] = []
+    # Exclude self (collectors already drop self; belt-and-braces).
+    usable = [r for r in refs if str(r.get("kind") or "") != "self"]
+    dst_accounts = {str(r.get("dst_account") or "") for r in usable if r.get("dst_account")}
+    outside = {
+        str(r.get("dst_account") or "")
+        for r in usable
+        if str(r.get("kind") or "")
+        in {"same_org_out_of_scope", "external_org", "unknown", "aws_owned"}
+    }
+    external = sum(1 for r in usable if str(r.get("kind") or "") == "external_org")
+    unverified = sum(1 for r in usable if str(r.get("kind") or "") == "unknown")
+    link_count = len(usable)
+    facts.append(
+        Fact(
+            id="cross_account.outside_selection",
+            text=(
+                f"{len(outside)} accounts outside the selection are referenced "
+                f"through {link_count} links "
+                f"({external} external, {unverified} unverified)."
+            ),
+            value=Decimal(len(outside)),
+            unit="count",
+            direction="none",
+            source="cross_account",
+            severity="watch" if outside else "info",
+        )
+    )
+    facts.append(
+        Fact(
+            id="cross_account.link_count",
+            text=f"{link_count} cross-account reference links were detected.",
+            value=Decimal(link_count),
+            unit="count",
+            direction="none",
+            source="cross_account",
+            severity="info",
+        )
+    )
+    facts.append(
+        Fact(
+            id="cross_account.destination_count",
+            text=f"References point at {len(dst_accounts)} distinct destination accounts.",
+            value=Decimal(len(dst_accounts)),
+            unit="count",
+            direction="none",
+            source="cross_account",
+            severity="info",
+        )
+    )
+    return facts
+
+
 def build_coverage_facts(
     *,
     accounts_ok: int,
