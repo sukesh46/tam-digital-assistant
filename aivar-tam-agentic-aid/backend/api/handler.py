@@ -55,7 +55,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             {
                 "ok": True,
                 "status": "ok",
-                "model_id": settings.MODEL_ID,
+                "model_id": settings.display_model_id,
+                "model_provider": settings.MODEL_PROVIDER,
                 "region": settings.AWS_REGION,
                 "execution_mode": settings.EXECUTION_MODE,
                 "max_accounts": settings.MAX_ACCOUNTS,

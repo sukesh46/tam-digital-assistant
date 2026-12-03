@@ -16,6 +16,11 @@ _ENV_KEYS = (
     "AWS_REGION",
     "MODEL_ID",
     "MODEL_REGION",
+    "MODEL_PROVIDER",
+    "LITELLM_BASE_URL",
+    "LITELLM_MODEL",
+    "LITELLM_API_KEY",
+    "LITELLM_SECRET_ARN",
     "SKILL_MODE",
     "CODE_PROTOCOL",
     "EXECUTION_MODE",
@@ -85,6 +90,12 @@ def test_v2_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.AGENT_RUNTIME_ARN == ""
     assert s.CUSTOMERS_TABLE == ""
     assert s.DECK_PREFER_FALLBACK == "1"
+    assert s.MODEL_PROVIDER == "bedrock"
+    assert s.LITELLM_BASE_URL == ""
+    assert s.LITELLM_MODEL == ""
+    assert s.LITELLM_API_KEY == ""
+    assert s.LITELLM_SECRET_ARN == ""
+    assert s.display_model_id == s.MODEL_ID
 
 
 def test_env_overrides_model_and_execution(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -99,6 +110,20 @@ def test_env_overrides_model_and_execution(monkeypatch: pytest.MonkeyPatch) -> N
     assert s.MAX_ACCOUNTS == 10
 
 
+def test_litellm_provider_and_display_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _reload_settings(
+        monkeypatch,
+        MODEL_PROVIDER="litellm",
+        MODEL_ID="us.anthropic.claude-sonnet-5-5",
+        LITELLM_BASE_URL="https://litellm.example/",
+        LITELLM_MODEL="claude-sonnet-5-5",
+        LITELLM_SECRET_ARN="arn:aws:secretsmanager:us-east-1:123456789012:secret:x",
+    )
+    assert s.MODEL_PROVIDER == "litellm"
+    assert s.LITELLM_BASE_URL == "https://litellm.example"
+    assert s.display_model_id == "claude-sonnet-5-5"
+
+
 def test_skill_mode_code_protocol_execution_validated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -108,6 +133,8 @@ def test_skill_mode_code_protocol_execution_validated(
         _reload_settings(monkeypatch, CODE_PROTOCOL="nope")
     with pytest.raises(ValueError):
         _reload_settings(monkeypatch, EXECUTION_MODE="nope")
+    with pytest.raises(ValueError):
+        _reload_settings(monkeypatch, MODEL_PROVIDER="openai")
 
 
 def test_positive_int_settings_reject_garbage(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -125,6 +152,8 @@ def test_no_other_module_reads_os_environ_directly() -> None:
         "skills/",
         "docs/",
         "scripts/secret_scan.py",
+        ".venv/",
+        "venv/",
     )
     for path in ROOT.rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()
@@ -132,7 +161,7 @@ def test_no_other_module_reads_os_environ_directly() -> None:
             continue
         if any(rel.startswith(p) for p in skip_prefixes):
             continue
-        if "/__pycache__/" in rel or rel.endswith(".pyc"):
+        if "/__pycache__/" in rel or "/site-packages/" in rel or rel.endswith(".pyc"):
             continue
         text = path.read_text(encoding="utf-8")
         if "os.environ" in text or "os.getenv(" in text:
@@ -154,6 +183,10 @@ def test_env_example_documents_v2_knobs() -> None:
         "MAX_MONTHS",
         "DEFAULT_TAM_ID",
         "EXTERNAL_ID_PARAM_PREFIX",
+        "MODEL_PROVIDER",
+        "LITELLM_BASE_URL",
+        "LITELLM_MODEL",
+        "LITELLM_SECRET_ARN",
     ):
         assert key in text, key
     assert "AWS_ACCESS_KEY_ID" not in text

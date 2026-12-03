@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from agent.pipeline.build.fallback import expected_slides_for, fallback_snippet
 from agent.pipeline.build.interpreter import InterpreterSession, upload_build_inputs
+from agent.pipeline.build.model_client import generate_fenced_python
 from agent.pipeline.build.plan import build_plan, plan_as_prompt_lines
 from agent.pipeline.build.prompts import fenced_instruction, system_prompt, user_prompt_for_section
 from config.settings import load_settings
@@ -69,27 +70,12 @@ def _converse_fenced(
     system: str,
     user: str,
 ) -> str:
-    import boto3
-
-    settings = load_settings()
-    if profile:
-        session = boto3.Session(profile_name=profile, region_name=settings.MODEL_REGION)
-    else:
-        session = boto3.Session(region_name=settings.MODEL_REGION)
-    client = session.client("bedrock-runtime", region_name=settings.MODEL_REGION)
-    resp = client.converse(
-        modelId=settings.MODEL_ID,
-        system=[{"text": system}],
-        messages=[
-            {
-                "role": "user",
-                "content": [{"text": user + "\n\n" + fenced_instruction()}],
-            }
-        ],
-        inferenceConfig={"maxTokens": 4096, "temperature": 0.2},
+    """Ask Bedrock or LiteLLM for a fenced-python reply (provider from settings)."""
+    return generate_fenced_python(
+        profile=profile,
+        system=system,
+        user=user + "\n\n" + fenced_instruction(),
     )
-    parts = resp["output"]["message"]["content"]
-    return "".join(p.get("text", "") for p in parts if "text" in p)
 
 
 def _section_json(slide_data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:

@@ -30,6 +30,10 @@ PREFIX="${STACK_PREFIX:-aivar-tam-aid}"
 TAG="${IMAGE_TAG:-$(date +%Y%m%d%H%M%S)}"
 MODEL_ID="${MODEL_ID:-apac.amazon.nova-micro-v1:0}"
 MODEL_REGION="${MODEL_REGION:-$REGION}"
+MODEL_PROVIDER="${MODEL_PROVIDER:-bedrock}"
+LITELLM_BASE_URL="${LITELLM_BASE_URL:-}"
+LITELLM_MODEL="${LITELLM_MODEL:-}"
+LITELLM_SECRET_ARN="${LITELLM_SECRET_ARN:-}"
 CODE_PROTOCOL="${CODE_PROTOCOL:-fenced}"
 DECK_PREFER_FALLBACK="${DECK_PREFER_FALLBACK:-1}"
 
@@ -114,6 +118,10 @@ aws cloudformation deploy --profile "$PROFILE" --region "$REGION" \
     "ApiLambdaKey=${API_KEY}" \
     "DispatcherLambdaKey=${DISPATCHER_KEY}" \
     "ModelId=${MODEL_ID}" "ModelRegion=${MODEL_REGION}" \
+    "ModelProvider=${MODEL_PROVIDER}" \
+    "LiteLLMBaseUrl=${LITELLM_BASE_URL}" \
+    "LiteLLMModel=${LITELLM_MODEL}" \
+    "LiteLLMSecretArn=${LITELLM_SECRET_ARN}" \
     "CodeProtocol=${CODE_PROTOCOL}" "DeckPreferFallback=${DECK_PREFER_FALLBACK}" \
     "ExecutionMode=${EXECUTION_MODE:-threads}"
 

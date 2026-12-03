@@ -30,6 +30,11 @@ class Settings:
     AWS_REGION: str
     MODEL_ID: str
     MODEL_REGION: str
+    MODEL_PROVIDER: str
+    LITELLM_BASE_URL: str
+    LITELLM_MODEL: str
+    LITELLM_API_KEY: str
+    LITELLM_SECRET_ARN: str
     SKILL_MODE: str
     CODE_PROTOCOL: str
     EXECUTION_MODE: str
@@ -58,6 +63,13 @@ class Settings:
     TRUSTED_ADVISOR_REGION: str
     DECK_PREFER_FALLBACK: str
 
+    @property
+    def display_model_id(self) -> str:
+        """Model id shown in health / UI — LiteLLM model when that provider is active."""
+        if self.MODEL_PROVIDER == "litellm" and self.LITELLM_MODEL:
+            return self.LITELLM_MODEL
+        return self.MODEL_ID
+
 
 def load_settings() -> Settings:
     skill_mode = _require_one_of(
@@ -75,12 +87,25 @@ def load_settings() -> Settings:
         os.getenv("EXECUTION_MODE", "threads"),
         frozenset({"threads", "microvm"}),
     )
+    model_provider = _require_one_of(
+        "MODEL_PROVIDER",
+        os.getenv("MODEL_PROVIDER", "bedrock"),
+        frozenset({"bedrock", "litellm"}),
+    )
     return Settings(
         AWS_REGION=os.getenv("AWS_REGION", "ap-south-1"),
         # VERIFY (live, 2026-11): bare amazon.nova-micro-v1:0 rejects on-demand
         # in ap-south-1. Default to the APAC inference profile; override via MODEL_ID.
+        # Member us-east-1 + LiteLLM deploy sets MODEL_PROVIDER=litellm and
+        # MODEL_ID/LITELLM_MODEL to the Sonnet 5.5 profile/alias.
         MODEL_ID=os.getenv("MODEL_ID", "apac.amazon.nova-micro-v1:0"),
         MODEL_REGION=os.getenv("MODEL_REGION", "ap-south-1"),
+        MODEL_PROVIDER=model_provider,
+        LITELLM_BASE_URL=os.getenv("LITELLM_BASE_URL", "").rstrip("/"),
+        LITELLM_MODEL=os.getenv("LITELLM_MODEL", ""),
+        # Local/dev only. Prefer LITELLM_SECRET_ARN in deployed runtimes.
+        LITELLM_API_KEY=os.getenv("LITELLM_API_KEY", ""),
+        LITELLM_SECRET_ARN=os.getenv("LITELLM_SECRET_ARN", ""),
         SKILL_MODE=skill_mode,
         CODE_PROTOCOL=code_protocol,
         EXECUTION_MODE=execution_mode,

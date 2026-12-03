@@ -22,6 +22,23 @@ Parameters:
   ModelRegion:
     Type: String
     Default: ap-south-1
+  ModelProvider:
+    Type: String
+    Default: bedrock
+    AllowedValues: [bedrock, litellm]
+    Description: Deck-build LLM path. litellm uses OpenAI-compatible proxy + secret.
+  LiteLLMBaseUrl:
+    Type: String
+    Default: ""
+    Description: LiteLLM base URL (no trailing path). Empty when ModelProvider=bedrock.
+  LiteLLMModel:
+    Type: String
+    Default: ""
+    Description: Model alias sent to LiteLLM (e.g. claude-sonnet-5-5).
+  LiteLLMSecretArn:
+    Type: String
+    Default: ""
+    Description: Secrets Manager ARN for the LiteLLM API key (bare token or JSON).
   PortfolioSeedTamId:
     Type: String
     Default: tam-sukesh
@@ -50,6 +67,7 @@ Parameters:
 
 Conditions:
   IsMicrovm: !Equals [!Ref ExecutionMode, microvm]
+  HasLiteLLMSecret: !Not [!Equals [!Ref LiteLLMSecretArn, ""]]
 
 Resources:
   OutputsBucket:
@@ -239,6 +257,14 @@ Resources:
                   - states:SendTaskFailure
                   - states:SendTaskHeartbeat
                 Resource: "*"
+              - !If
+                - HasLiteLLMSecret
+                - Sid: LiteLLMSecret
+                  Effect: Allow
+                  Action:
+                    - secretsmanager:GetSecretValue
+                  Resource: !Ref LiteLLMSecretArn
+                - !Ref AWS::NoValue
       Tags:
         - Key: Project
           Value: aivar-tam-aid
@@ -328,6 +354,8 @@ Resources:
         Variables:
           MODEL_ID: !Ref ModelId
           MODEL_REGION: !Ref ModelRegion
+          MODEL_PROVIDER: !Ref ModelProvider
+          LITELLM_MODEL: !Ref LiteLLMModel
           JOBS_TABLE: !Ref JobsTable
           PORTFOLIOS_TABLE: !Ref PortfoliosTable
           OUTPUT_BUCKET: !Ref OutputsBucket
@@ -425,6 +453,10 @@ Resources:
         AWS_REGION: !Ref AWS::Region
         MODEL_ID: !Ref ModelId
         MODEL_REGION: !Ref ModelRegion
+        MODEL_PROVIDER: !Ref ModelProvider
+        LITELLM_BASE_URL: !Ref LiteLLMBaseUrl
+        LITELLM_MODEL: !Ref LiteLLMModel
+        LITELLM_SECRET_ARN: !Ref LiteLLMSecretArn
         JOBS_TABLE: !Ref JobsTable
         OUTPUT_BUCKET: !Ref OutputsBucket
         READONLY_ROLE_NAME: !Sub "${PrefixName}-readonly"
