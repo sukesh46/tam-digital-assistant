@@ -115,3 +115,11 @@ Finding: the attached skill and helpers reproduce the reference deck but do not 
 - Section status: `ok` if any account contributed; `per_account_status` always carried when present; presentation truncation recorded as `profile.truncated_count` via `_presentation_truncated`.
 - Facts engine extended for all seven sources + coverage; `validate_insight_numbers` accepts data-label digits and is used by `guard_insight_list` on the fallback snippet path.
 - `build_slide_data_v2` builds canonical tables (no longer discarded); orchestrator uses it.
+
+## Phase 3 concurrency and progress (2026-12-04)
+- Scheduler (`execution/scheduler.py`): global, per-account, and per-service semaphores; round-robin fairness; deadline → `timed_out`; one throttled retry pass; structured task logs.
+- Collect units run the seven sources concurrently (wall time ≈ max). Unit status is `ok` / `partial` / `failed` from source statuses (D12/D13).
+- Settings: `COLLECT_GLOBAL_WORKERS`, `COLLECT_PER_ACCOUNT_CONCURRENCY`, CE/Support service caps, `ACCOUNTS_PER_MICROVM`, `MAX_ACCOUNTS_PER_JOB` (default 60; `MAX_ACCOUNTS` deprecated alias), SFN timeout/attempts for poll deadline.
+- MicroVM poll writes a heartbeat every cycle; deadline = waves × timeout × attempts + margin.
+- Progress: `account_done` ADD `accounts_done` + `account_status` map; collect steps warn/fail from real unit outcomes.
+- `deploy/bench_collect.py --dry-run` for CI; live mode gated by `--i-confirm-live`.

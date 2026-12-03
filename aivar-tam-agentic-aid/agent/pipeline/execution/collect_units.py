@@ -6,7 +6,7 @@ import json
 import logging
 import time
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 import boto3
 
@@ -18,6 +18,12 @@ from agent.pipeline.collectors.iam_security import collect_security
 from agent.pipeline.collectors.inventory import collect_inventory
 from agent.pipeline.collectors.support_cases import collect_support
 from agent.pipeline.collectors.trusted_advisor import collect_trusted_advisor
+from agent.pipeline.execution.scheduler import (
+    WorkItem,
+    WorkResult,
+    derive_unit_status,
+    run_scheduler,
+)
 from agent.pipeline.execution.types import Task, TaskResult
 from agent.pipeline.session_factory import clear_cache, get_session_for
 from config.settings import load_settings
@@ -72,6 +78,90 @@ def _write_sources(
     return prefix
 
 
+def _service_limits(settings) -> dict[str, int]:
+    return {
+        "cost": settings.COLLECT_SERVICE_CE_CONCURRENCY,
+        "commitments": settings.COLLECT_SERVICE_CE_CONCURRENCY,
+        "support": settings.COLLECT_SERVICE_SUPPORT_CONCURRENCY,
+    }
+
+
+def _run_sources_concurrent(
+    *,
+    account_id: str,
+    source_fns: dict[str, Callable[[], dict[str, Any]]],
+) -> dict[str, dict[str, Any]]:
+    """Run per-source callables under the scheduler (D13: wall time ≈ max)."""
+    settings = load_settings()
+    items = [
+        WorkItem(task_id=f"{account_id}:{name}", source=name, account_id=account_id)
+        for name in source_fns
+    ]
+
+    def _run(item: WorkItem) -> WorkResult:
+        t0 = time.monotonic()
+        try:
+            payload = source_fns[item.source]()
+            status = str(payload.get("status") or "error")
+            # Map collector statuses into WorkResult; throttles stay for retry pass.
+            wr_status = "ok" if status == "ok" else (
+                "throttled" if status == "throttled" else "error"
+            )
+            return WorkResult(
+                task_id=item.task_id,
+                source=item.source,
+                account_id=item.account_id,
+                status=wr_status,  # type: ignore[arg-type]
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                payload=payload,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return WorkResult(
+                task_id=item.task_id,
+                source=item.source,
+                account_id=item.account_id,
+                status="error",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                error=str(exc)[:200],
+                payload={
+                    "status": "error",
+                    "reason": str(exc)[:200],
+                    "how_to_enable": "",
+                    "data": {},
+                    "per_account": {},
+                },
+            )
+
+    results = run_scheduler(
+        items,
+        _run,
+        global_workers=settings.COLLECT_GLOBAL_WORKERS,
+        per_account=settings.COLLECT_PER_ACCOUNT_CONCURRENCY,
+        service_limits=_service_limits(settings),
+        deadline_seconds=float(settings.COLLECT_DEADLINE_SECONDS),
+        retry_throttled=True,
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for wr in results:
+        payload = wr.payload if isinstance(wr.payload, dict) else {
+            "status": "error",
+            "reason": wr.error or "scheduler failure",
+            "how_to_enable": "",
+            "data": {},
+            "per_account": {},
+        }
+        if wr.status == "timed_out":
+            payload = {
+                "status": "error",
+                "reason": wr.error or "timed out",
+                "how_to_enable": "",
+                "data": {},
+                "per_account": {},
+            }
+        out[wr.source] = payload
+    return out
+
+
 def collect_account(
     account_id: str,
     *,
@@ -109,55 +199,61 @@ def collect_account(
     def iam(_aid: str):
         return make_client(session, "iam", region_name=settings.AWS_REGION)
 
-    sources = {
-        "cost": _to_dict(
+    source_fns: dict[str, Callable[[], dict[str, Any]]] = {
+        "cost": lambda: _to_dict(
             collect_cost(
                 client_factory=ce, account_ids=[account_id], start=start, end=end
             )
         ),
-        "commitments": _to_dict(
+        "commitments": lambda: _to_dict(
             collect_commitments(
                 ce_client_factory=ce, sp_client_factory=sp, start=start, end=end
             )
         ),
-        "optimization": _to_dict(collect_optimization(client_factory=coh)),
-        "trusted_advisor": _to_dict(
+        "optimization": lambda: _to_dict(collect_optimization(client_factory=coh)),
+        "trusted_advisor": lambda: _to_dict(
             collect_trusted_advisor(
                 ta_client_factory=ta,
                 support_client_factory=support,
                 account_ids=[account_id],
             )
         ),
-        "support": _to_dict(
+        "support": lambda: _to_dict(
             collect_support(
                 client_factory=support,
                 account_ids=[account_id],
                 after=datetime(start.year, start.month, start.day, tzinfo=timezone.utc),
             )
         ),
-        "inventory": _to_dict(
+        "inventory": lambda: _to_dict(
             collect_inventory(
                 session_factory=lambda _a: session,
                 account_ids=[account_id],
                 home_region=settings.AWS_REGION,
             )
         ),
-        "security": _to_dict(
+        "security": lambda: _to_dict(
             collect_security(client_factory=iam, account_ids=[account_id])
         ),
     }
+    sources = _run_sources_concurrent(account_id=account_id, source_fns=source_fns)
+    unit_status = derive_unit_status(sources)
     envelope = {
         "kind": "collect_account",
         "account_id": account_id,
         "sources": sources,
+        "unit_status": unit_status,
     }
     prefix = _write_sources(job_id=job_id, account_key=account_id, envelope=envelope)
-    summary = {k: {"status": v.get("status"), "reason": v.get("reason", "")} for k, v in sources.items()}
+    summary = {
+        k: {"status": v.get("status"), "reason": v.get("reason", "")}
+        for k, v in sources.items()
+    }
     return TaskResult(
         task_id=f"account:{account_id}",
         kind="collect_account",
         account_id=account_id,
-        status="ok",
+        status=unit_status if unit_status != "failed" else "failed",
         summary=summary,
         duration_ms=int((time.monotonic() - t0) * 1000),
         s3_prefix=prefix,
@@ -192,30 +288,36 @@ def collect_payer(
         )
 
     accounts = list(member_ids) or [management_id]
-    sources = {
-        "cost": _to_dict(
+    source_fns: dict[str, Callable[[], dict[str, Any]]] = {
+        "cost": lambda: _to_dict(
             collect_cost(client_factory=ce, account_ids=accounts, start=start, end=end)
         ),
-        "commitments": _to_dict(
+        "commitments": lambda: _to_dict(
             collect_commitments(
                 ce_client_factory=ce, sp_client_factory=sp, start=start, end=end
             )
         ),
-        "optimization": _to_dict(collect_optimization(client_factory=coh)),
+        "optimization": lambda: _to_dict(collect_optimization(client_factory=coh)),
     }
+    sources = _run_sources_concurrent(account_id=management_id, source_fns=source_fns)
+    unit_status = derive_unit_status(sources)
     envelope = {
         "kind": "collect_payer",
         "account_id": management_id,
         "member_ids": accounts,
         "sources": sources,
+        "unit_status": unit_status,
     }
     prefix = _write_sources(job_id=job_id, account_key="payer", envelope=envelope)
-    summary = {k: {"status": v.get("status"), "reason": v.get("reason", "")} for k, v in sources.items()}
+    summary = {
+        k: {"status": v.get("status"), "reason": v.get("reason", "")}
+        for k, v in sources.items()
+    }
     return TaskResult(
         task_id=f"payer:{management_id}",
         kind="collect_payer",
         account_id=management_id,
-        status="ok",
+        status=unit_status if unit_status != "failed" else "failed",
         summary=summary,
         duration_ms=int((time.monotonic() - t0) * 1000),
         s3_prefix=prefix,

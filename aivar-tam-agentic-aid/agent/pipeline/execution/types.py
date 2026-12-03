@@ -22,7 +22,7 @@ class TaskResult:
     task_id: str
     kind: TaskKind
     account_id: str
-    status: Literal["ok", "error", "timed_out"] = "ok"
+    status: Literal["ok", "partial", "failed", "error", "timed_out"] = "ok"
     summary: dict[str, Any] = field(default_factory=dict)
     error: str = ""
     duration_ms: int = 0

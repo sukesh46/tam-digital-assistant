@@ -28,10 +28,18 @@ _ENV_KEYS = (
     "READONLY_ROLE_NAME",
     "RUNTIME_ROLE_NAME",
     "MAX_ACCOUNTS",
+    "MAX_ACCOUNTS_PER_JOB",
     "MICROVM_CAP",
+    "ACCOUNTS_PER_MICROVM",
     "THREAD_POOL_WORKERS",
+    "COLLECT_GLOBAL_WORKERS",
+    "COLLECT_PER_ACCOUNT_CONCURRENCY",
+    "COLLECT_SERVICE_CE_CONCURRENCY",
+    "COLLECT_SERVICE_SUPPORT_CONCURRENCY",
     "PER_ACCOUNT_REGION_CAP",
     "COLLECT_DEADLINE_SECONDS",
+    "COLLECT_SFN_TASK_TIMEOUT_SECONDS",
+    "COLLECT_SFN_TASK_ATTEMPTS",
     "COLLECT_MAX_PAGES",
     "IAM_REPORT_DEADLINE_SECONDS",
     "MAX_MONTHS",
@@ -79,9 +87,13 @@ def test_v2_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.STACK_PREFIX == "aivar-tam-aid"
     assert s.READONLY_ROLE_NAME == "AivarTAM-ReadOnly-Review"
     assert s.RUNTIME_ROLE_NAME == "aivar-tam-aid-runtime-role"
-    assert s.MAX_ACCOUNTS == 20
+    assert s.MAX_ACCOUNTS_PER_JOB == 60
+    assert s.MAX_ACCOUNTS == 60  # deprecated alias
     assert s.MICROVM_CAP == 20
+    assert s.ACCOUNTS_PER_MICROVM == 1
     assert s.THREAD_POOL_WORKERS == 6
+    assert s.COLLECT_GLOBAL_WORKERS == 6
+    assert s.COLLECT_PER_ACCOUNT_CONCURRENCY == 4
     assert s.PER_ACCOUNT_REGION_CAP == 4
     assert s.COLLECT_DEADLINE_SECONDS == 600
     assert s.COLLECT_MAX_PAGES == 100
@@ -184,8 +196,12 @@ def test_env_example_documents_v2_knobs() -> None:
         "READONLY_ROLE_NAME",
         "RUNTIME_ROLE_NAME",
         "MAX_ACCOUNTS",
+        "MAX_ACCOUNTS_PER_JOB",
         "MICROVM_CAP",
+        "ACCOUNTS_PER_MICROVM",
         "THREAD_POOL_WORKERS",
+        "COLLECT_GLOBAL_WORKERS",
+        "COLLECT_PER_ACCOUNT_CONCURRENCY",
         "PER_ACCOUNT_REGION_CAP",
         "COLLECT_DEADLINE_SECONDS",
         "COLLECT_MAX_PAGES",

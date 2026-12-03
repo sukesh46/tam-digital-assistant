@@ -23,7 +23,10 @@ def run_tasks(
     end: date,
 ) -> dict[str, TaskResult]:
     settings = load_settings()
-    workers = min(settings.THREAD_POOL_WORKERS, max(1, len(tasks)))
+    workers = min(
+        settings.COLLECT_GLOBAL_WORKERS or settings.THREAD_POOL_WORKERS,
+        max(1, len(tasks)),
+    )
     out: dict[str, TaskResult] = {}
     if not tasks:
         return out

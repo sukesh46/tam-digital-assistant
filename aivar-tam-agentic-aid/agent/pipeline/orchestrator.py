@@ -48,8 +48,11 @@ def run(payload: dict[str, Any]) -> None:
     )
 
     try:
-        if len(member_ids) > settings.MAX_ACCOUNTS:
-            raise ValueError("too many accounts")
+        if len(member_ids) > settings.MAX_ACCOUNTS_PER_JOB:
+            raise ValueError(
+                f"too many accounts: {len(member_ids)} exceeds "
+                f"MAX_ACCOUNTS_PER_JOB={settings.MAX_ACCOUNTS_PER_JOB}"
+            )
         if not member_ids:
             raise ValueError("at least one member account is required")
 
@@ -76,17 +79,36 @@ def run(payload: dict[str, Any]) -> None:
             end=end,
             period={"start": period["start"], "end": period["end"]},
         )
-        errors = [r for r in results.values() if r.status != "ok"]
-        progress.step("collect_cost").done(
-            f"tasks_ok={len(results) - len(errors)}/{len(results)}"
+        hard_errors = [
+            r for r in results.values() if r.status in {"error", "failed", "timed_out"}
+        ]
+        partials = [r for r in results.values() if r.status == "partial"]
+        for r in results.values():
+            try:
+                progress.account_done(r.account_id, r.status)
+            except Exception:  # noqa: BLE001 — progress must not fail the job
+                log.exception("account_done failed for %s", r.account_id)
+        detail = (
+            f"ok={len(results) - len(hard_errors) - len(partials)} "
+            f"partial={len(partials)} failed={len(hard_errors)}/{len(results)}"
         )
-        # Remaining collect UI steps are informational once units finished.
-        progress.step("collect_opt_ta").start()
-        progress.step("collect_opt_ta").done("included in collect units")
-        progress.step("collect_support").start()
-        progress.step("collect_support").done("included in collect units")
-        progress.step("collect_inv_sec").start()
-        progress.step("collect_inv_sec").done("included in collect units")
+        if hard_errors and not any(r.status in {"ok", "partial"} for r in results.values()):
+            progress.step("collect_cost").fail(detail)
+        elif hard_errors or partials:
+            progress.step("collect_cost").warn(detail)
+        else:
+            progress.step("collect_cost").done(detail)
+        # Remaining collect UI steps reflect that units already finished.
+        for step_key in ("collect_opt_ta", "collect_support", "collect_inv_sec"):
+            progress.step(step_key).start()
+            if hard_errors and not any(
+                r.status in {"ok", "partial"} for r in results.values()
+            ):
+                progress.step(step_key).fail("collect units failed")
+            elif hard_errors or partials:
+                progress.step(step_key).warn("included in collect units")
+            else:
+                progress.step(step_key).done("included in collect units")
 
         raw = merge_envelopes(
             job_id=job_id,

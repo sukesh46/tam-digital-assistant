@@ -41,11 +41,19 @@ class Settings:
     STACK_PREFIX: str
     READONLY_ROLE_NAME: str
     RUNTIME_ROLE_NAME: str
-    MAX_ACCOUNTS: int
+    MAX_ACCOUNTS: int  # deprecated alias of MAX_ACCOUNTS_PER_JOB
+    MAX_ACCOUNTS_PER_JOB: int  # SKELETON: set from benchmarks
     MICROVM_CAP: int
+    ACCOUNTS_PER_MICROVM: int
     THREAD_POOL_WORKERS: int
+    COLLECT_GLOBAL_WORKERS: int
+    COLLECT_PER_ACCOUNT_CONCURRENCY: int
+    COLLECT_SERVICE_CE_CONCURRENCY: int
+    COLLECT_SERVICE_SUPPORT_CONCURRENCY: int
     PER_ACCOUNT_REGION_CAP: int
     COLLECT_DEADLINE_SECONDS: int
+    COLLECT_SFN_TASK_TIMEOUT_SECONDS: int
+    COLLECT_SFN_TASK_ATTEMPTS: int
     COLLECT_MAX_PAGES: int
     IAM_REPORT_DEADLINE_SECONDS: int
     MAX_MONTHS: int
@@ -121,14 +129,41 @@ def load_settings() -> Settings:
         RUNTIME_ROLE_NAME=os.getenv(
             "RUNTIME_ROLE_NAME", "aivar-tam-aid-runtime-role"
         ),
+        MAX_ACCOUNTS_PER_JOB=_positive_int(
+            "MAX_ACCOUNTS_PER_JOB",
+            # SKELETON: provisional 60 from brief; MAX_ACCOUNTS is a deprecated alias.
+            os.getenv("MAX_ACCOUNTS_PER_JOB")
+            or os.getenv("MAX_ACCOUNTS", "60"),
+        ),
         MAX_ACCOUNTS=_positive_int(
-            "MAX_ACCOUNTS", os.getenv("MAX_ACCOUNTS", "20")
+            "MAX_ACCOUNTS",
+            os.getenv("MAX_ACCOUNTS_PER_JOB")
+            or os.getenv("MAX_ACCOUNTS", "60"),
         ),
         MICROVM_CAP=_positive_int(
             "MICROVM_CAP", os.getenv("MICROVM_CAP", "20")
         ),
+        ACCOUNTS_PER_MICROVM=_positive_int(
+            "ACCOUNTS_PER_MICROVM", os.getenv("ACCOUNTS_PER_MICROVM", "1")
+        ),
         THREAD_POOL_WORKERS=_positive_int(
             "THREAD_POOL_WORKERS", os.getenv("THREAD_POOL_WORKERS", "6")
+        ),
+        COLLECT_GLOBAL_WORKERS=_positive_int(
+            "COLLECT_GLOBAL_WORKERS",
+            os.getenv("COLLECT_GLOBAL_WORKERS", "6"),
+        ),
+        COLLECT_PER_ACCOUNT_CONCURRENCY=_positive_int(
+            "COLLECT_PER_ACCOUNT_CONCURRENCY",
+            os.getenv("COLLECT_PER_ACCOUNT_CONCURRENCY", "4"),
+        ),
+        COLLECT_SERVICE_CE_CONCURRENCY=_positive_int(
+            "COLLECT_SERVICE_CE_CONCURRENCY",
+            os.getenv("COLLECT_SERVICE_CE_CONCURRENCY", "2"),
+        ),
+        COLLECT_SERVICE_SUPPORT_CONCURRENCY=_positive_int(
+            "COLLECT_SERVICE_SUPPORT_CONCURRENCY",
+            os.getenv("COLLECT_SERVICE_SUPPORT_CONCURRENCY", "2"),
         ),
         PER_ACCOUNT_REGION_CAP=_positive_int(
             "PER_ACCOUNT_REGION_CAP", os.getenv("PER_ACCOUNT_REGION_CAP", "4")
@@ -136,6 +171,14 @@ def load_settings() -> Settings:
         COLLECT_DEADLINE_SECONDS=_positive_int(
             "COLLECT_DEADLINE_SECONDS",
             os.getenv("COLLECT_DEADLINE_SECONDS", "600"),
+        ),
+        COLLECT_SFN_TASK_TIMEOUT_SECONDS=_positive_int(
+            "COLLECT_SFN_TASK_TIMEOUT_SECONDS",
+            os.getenv("COLLECT_SFN_TASK_TIMEOUT_SECONDS", "900"),
+        ),
+        COLLECT_SFN_TASK_ATTEMPTS=_positive_int(
+            "COLLECT_SFN_TASK_ATTEMPTS",
+            os.getenv("COLLECT_SFN_TASK_ATTEMPTS", "3"),
         ),
         COLLECT_MAX_PAGES=_positive_int(
             "COLLECT_MAX_PAGES",

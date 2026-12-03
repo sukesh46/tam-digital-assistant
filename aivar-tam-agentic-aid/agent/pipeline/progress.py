@@ -58,6 +58,7 @@ class Progress:
             {"key": s.key, "label": s.label, "state": "pending", "detail": ""} for s in STEP_DEFS
         ]
         self._events: list[dict[str, Any]] = []
+        self._account_status: dict[str, str] = {}
 
     def _now(self) -> str:
         return datetime.now(timezone.utc).isoformat()
@@ -97,11 +98,34 @@ class Progress:
             expr += ", #e = :e"
             values[":e"] = extra["error"]
             names["#e"] = "error"
+        if "account_status" in extra:
+            expr += ", account_status = :as"
+            values[":as"] = extra["account_status"]
         self._table.update_item(
             Key={"job_id": self.job_id},
             UpdateExpression=expr,
             ExpressionAttributeValues=values,
             ExpressionAttributeNames=names,
+        )
+
+    def heartbeat(self) -> None:
+        """Touch heartbeat_at without changing step state (SFN poll loop)."""
+        self._flush(percent=self._current_percent())
+
+    def account_done(self, account_id: str, status: str) -> None:
+        """Atomic accounts_done += 1 and record per-account status (D12)."""
+        self._account_status[account_id] = status
+        self._table.update_item(
+            Key={"job_id": self.job_id},
+            UpdateExpression=(
+                "ADD accounts_done :one "
+                "SET heartbeat_at = :h, account_status = :as"
+            ),
+            ExpressionAttributeValues={
+                ":one": 1,
+                ":h": self._now(),
+                ":as": dict(self._account_status),
+            },
         )
 
     def event(self, level: str, msg: str) -> None:

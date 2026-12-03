@@ -60,7 +60,11 @@ def validate_job_payload(
 ) -> dict[str, Any]:
     """Layers (a)+(b). Raises ValidationError with http_status 400 or 403."""
     settings = load_settings()
-    max_accounts = max_accounts if max_accounts is not None else settings.MAX_ACCOUNTS
+    max_accounts = (
+        max_accounts
+        if max_accounts is not None
+        else settings.MAX_ACCOUNTS_PER_JOB
+    )
     max_months = max_months if max_months is not None else settings.MAX_MONTHS
 
     # --- portfolio customer (b, first) ---
@@ -102,7 +106,8 @@ def validate_job_payload(
         )
     if len(members) > max_accounts:
         raise ValidationError(
-            f"at most {max_accounts} member account IDs are allowed",
+            f"at most {max_accounts} member account IDs are allowed "
+            f"(MAX_ACCOUNTS_PER_JOB)",
             http_status=400,
             code="too_many_members",
         )

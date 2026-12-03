@@ -59,7 +59,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 "model_provider": settings.MODEL_PROVIDER,
                 "region": settings.AWS_REGION,
                 "execution_mode": settings.EXECUTION_MODE,
-                "max_accounts": settings.MAX_ACCOUNTS,
+                "max_accounts": settings.MAX_ACCOUNTS_PER_JOB,
             },
         )
 

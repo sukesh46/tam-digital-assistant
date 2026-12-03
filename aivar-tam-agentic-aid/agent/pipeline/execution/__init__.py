@@ -42,6 +42,18 @@ def run_collect(
     if settings.EXECUTION_MODE == "microvm":
         from agent.pipeline.execution import microvm
 
+        heartbeat = None
+        try:
+            from agent.pipeline.progress import Progress
+
+            # Optional: orchestrator may pass a bound heartbeat; default writes
+            # via a lightweight Progress instance when JOBS_TABLE is configured.
+            if settings.JOBS_TABLE:
+                progress = Progress(job_id)
+                heartbeat = lambda _jid: progress.heartbeat()  # noqa: E731
+        except Exception:  # noqa: BLE001
+            heartbeat = None
+
         return microvm.run_tasks(
             tasks,
             job_id=job_id,
@@ -49,6 +61,7 @@ def run_collect(
             start=start,
             end=end,
             period=period,
+            heartbeat=heartbeat,
         )
     from agent.pipeline.execution import threads
 
