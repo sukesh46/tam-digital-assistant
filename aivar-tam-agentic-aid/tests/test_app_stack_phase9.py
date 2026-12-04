@@ -72,14 +72,11 @@ def test_sfn_timeout_and_attempts_parameterised() -> None:
     assert params["CollectSfnTaskAttempts"]["Default"] == 3
 
 
-def test_bedrock_model_grant_still_present_until_gateway_approved() -> None:
-    """Propose-only: do not remove Sid BedrockModel until MODEL_PROVIDER=gateway only."""
-    doc = _load_cfn(TEMPLATE)
-    stmts = doc["Resources"]["RuntimeRole"]["Properties"]["Policies"][0][
-        "PolicyDocument"
-    ]["Statement"]
-    bedrock = next(s for s in stmts if isinstance(s, dict) and s.get("Sid") == "BedrockModel")
-    assert "bedrock:InvokeModel" in bedrock["Action"]
+def test_no_bedrock_model_invocation_anywhere_in_the_stack() -> None:
+    """The AI gateway is the only LLM path; model invocation is blocked by SCP."""
+    text = TEMPLATE.read_text(encoding="utf-8")
+    for needle in ("bedrock:Invoke", "bedrock:Converse", "BedrockModel", "LITELLM", "MODEL_PROVIDER"):
+        assert needle not in text, needle
 
 
 def test_deploy_sh_passes_phase9_parameters() -> None:

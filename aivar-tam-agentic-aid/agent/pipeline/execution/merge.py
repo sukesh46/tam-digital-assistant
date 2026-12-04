@@ -35,6 +35,7 @@ def merge_envelopes(
     job_id: str,
     member_ids: list[str],
     management_id: str | None,
+    sources: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Build the collector raw dict expected by build_slide_data.
 
@@ -71,4 +72,4 @@ def merge_envelopes(
                 }
             )
 
-    return merge_envelopes_in_memory(members=members, payer=payer)
+    return merge_envelopes_in_memory(members=members, payer=payer, sources=sources)

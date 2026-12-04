@@ -6,7 +6,7 @@ import re
 from datetime import date
 from typing import Any
 
-from agent.pipeline.reports import DEFAULT_REPORT_TYPE, normalize_report_type
+from config.report_catalog import DEFAULT_REPORT_TYPE, normalize_report_type
 from backend.api.portfolio import CustomerRef
 from config.settings import load_settings
 

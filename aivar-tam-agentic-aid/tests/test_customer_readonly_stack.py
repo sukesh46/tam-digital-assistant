@@ -32,6 +32,8 @@ def test_customer_readonly_defaults_and_params() -> None:
     assert "AgentAccountId" in params
     assert "ExternalId" in params
     assert params["ExternalId"].get("NoEcho") is True
+    # ExternalId is a switch: empty while testing, set when the app turns it on.
+    assert params["ExternalId"]["Default"] == ""
 
 
 def test_customer_readonly_least_privilege_and_external_id_trust() -> None:
@@ -44,7 +46,10 @@ def test_customer_readonly_least_privilege_and_external_id_trust() -> None:
     trust = role["Properties"]["AssumeRolePolicyDocument"]
     stmt = trust["Statement"][0]
     assert stmt["Action"] == "sts:AssumeRole"
-    assert "sts:ExternalId" in stmt["Condition"]["StringEquals"]
+    cond = stmt["Condition"]
+    assert cond["Fn"] == "If" and cond["Value"][0] == "RequireExternalId"
+    assert "sts:ExternalId" in cond["Value"][1]["StringEquals"]
+    assert cond["Value"][2] == {"Fn": "Ref", "Value": "AWS::NoValue"}
 
     policy = role["Properties"]["Policies"][0]["PolicyDocument"]
     actions: set[str] = set()
@@ -72,9 +77,11 @@ def test_customer_readonly_least_privilege_and_external_id_trust() -> None:
         "iam:GetCredentialReport",
         "organizations:ListAccounts",
         "organizations:DescribeOrganization",
-        "sts:GetCallerIdentity",
     ):
         assert required in actions
+    # Never called by the collectors, so never granted.
+    assert "support:DescribeSeverityLevels" not in actions
+    assert "sts:GetCallerIdentity" not in actions
     network_actions = {
         "ec2:DescribeVpcPeeringConnections",
         "ec2:DescribeTransitGatewayAttachments",

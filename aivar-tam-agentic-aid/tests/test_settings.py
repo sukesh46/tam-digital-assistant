@@ -14,13 +14,12 @@ if str(ROOT) not in sys.path:
 
 _ENV_KEYS = (
     "AWS_REGION",
-    "MODEL_ID",
-    "MODEL_REGION",
-    "MODEL_PROVIDER",
-    "LITELLM_BASE_URL",
-    "LITELLM_MODEL",
-    "LITELLM_API_KEY",
-    "LITELLM_SECRET_ARN",
+    "LLM_GATEWAY_BASE_URL",
+    "LLM_GATEWAY_SECRET_ARN",
+    "LLM_MODEL_AUTHOR",
+    "LLM_TIMEOUT_SECONDS",
+    "LLM_MAX_ATTEMPTS",
+    "LLM_BUILD_BUDGET_SECONDS",
     "SKILL_MODE",
     "CODE_PROTOCOL",
     "EXECUTION_MODE",
@@ -80,10 +79,6 @@ def _reload_settings(monkeypatch: pytest.MonkeyPatch, **env: str):
 def test_v2_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     s = _reload_settings(monkeypatch)
     assert s.AWS_REGION == "ap-south-1"
-    # VERIFY (live): bare amazon.nova-micro-v1:0 rejects on-demand in ap-south-1.
-    # Keep the working APAC inference profile as the default; MODEL_ID still switches alone.
-    assert s.MODEL_ID == "apac.amazon.nova-micro-v1:0"
-    assert s.MODEL_REGION == "ap-south-1"
     assert s.SKILL_MODE == "inline"
     assert s.CODE_PROTOCOL == "tool"
     assert s.EXECUTION_MODE == "threads"
@@ -112,39 +107,35 @@ def test_v2_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.AGENT_RUNTIME_ARN == ""
     assert s.CUSTOMERS_TABLE == ""
     assert s.DECK_PREFER_FALLBACK == "1"
-    assert s.MODEL_PROVIDER == "bedrock"
-    assert s.LITELLM_BASE_URL == ""
-    assert s.LITELLM_MODEL == ""
-    assert s.LITELLM_API_KEY == ""
-    assert s.LITELLM_SECRET_ARN == ""
+    assert not hasattr(s, "MODEL_PROVIDER") and not hasattr(s, "MODEL_ID")
+    assert s.LLM_TIMEOUT_SECONDS == 60
+    assert s.LLM_MAX_ATTEMPTS == 3
+    assert s.LLM_BUILD_BUDGET_SECONDS == 300
     assert s.AI_GATEWAY_BASE_URL == "https://PLACEHOLDER-ai-gateway.example"
     assert s.AI_GATEWAY_API_KEY == "PLACEHOLDER_AI_GATEWAY_KEY"
-    assert s.display_model_id == s.MODEL_ID
+    assert s.display_model_id == s.LLM_MODEL_AUTHOR
 
 
 def test_env_overrides_model_and_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     s = _reload_settings(
         monkeypatch,
-        MODEL_ID="global.anthropic.claude-sonnet-4-6",
+        LLM_MODEL_AUTHOR="claude-sonnet-5-5",
         EXECUTION_MODE="microvm",
         MAX_ACCOUNTS="10",
     )
-    assert s.MODEL_ID == "global.anthropic.claude-sonnet-4-6"
+    assert s.LLM_MODEL_AUTHOR == "claude-sonnet-5-5"
     assert s.EXECUTION_MODE == "microvm"
     assert s.MAX_ACCOUNTS == 10
 
 
-def test_litellm_provider_and_display_model(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gateway_display_model(monkeypatch: pytest.MonkeyPatch) -> None:
     s = _reload_settings(
         monkeypatch,
-        MODEL_PROVIDER="litellm",
-        MODEL_ID="us.anthropic.claude-sonnet-5-5",
-        LITELLM_BASE_URL="https://litellm.example/",
-        LITELLM_MODEL="claude-sonnet-5-5",
-        LITELLM_SECRET_ARN="arn:aws:secretsmanager:us-east-1:123456789012:secret:x",
+        LLM_GATEWAY_BASE_URL="https://gateway.example/",
+        LLM_MODEL_AUTHOR="claude-sonnet-5-5",
+        LLM_GATEWAY_SECRET_ARN="arn:aws:secretsmanager:us-east-1:123456789012:secret:x",
     )
-    assert s.MODEL_PROVIDER == "litellm"
-    assert s.LITELLM_BASE_URL == "https://litellm.example"
+    assert s.LLM_GATEWAY_BASE_URL == "https://gateway.example"
     assert s.display_model_id == "claude-sonnet-5-5"
 
 
@@ -157,8 +148,6 @@ def test_skill_mode_code_protocol_execution_validated(
         _reload_settings(monkeypatch, CODE_PROTOCOL="nope")
     with pytest.raises(ValueError):
         _reload_settings(monkeypatch, EXECUTION_MODE="nope")
-    with pytest.raises(ValueError):
-        _reload_settings(monkeypatch, MODEL_PROVIDER="openai")
 
 
 def test_positive_int_settings_reject_garbage(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -214,10 +203,6 @@ def test_env_example_documents_v2_knobs() -> None:
         "MAX_MONTHS",
         "DEFAULT_TAM_ID",
         "EXTERNAL_ID_PARAM_PREFIX",
-        "MODEL_PROVIDER",
-        "LITELLM_BASE_URL",
-        "LITELLM_MODEL",
-        "LITELLM_SECRET_ARN",
         "AI_GATEWAY_BASE_URL",
         "AI_GATEWAY_API_KEY",
         "CROSS_ACCOUNT_MODE",

@@ -462,9 +462,10 @@ def _build_executive(
     commitments: dict[str, Any],
     sections: dict[str, dict[str, Any]],
     account_ids: list[str],
+    sources: tuple[str, ...] = SOURCE_KEYS,
 ) -> dict[str, Any]:
-    sources_total = 7
-    sources_ok = sum(1 for k in SOURCE_KEYS if sections[k]["status"] == "ok")
+    sources_total = len(sources)
+    sources_ok = sum(1 for k in sources if sections[k]["status"] == "ok")
     total_spend = 0.0
     mom = None
     if cost["status"] == "ok":
@@ -492,9 +493,11 @@ def _build_executive(
     return _envelope(status, data, reason=reason, how_to_enable=how)
 
 
-def _build_coverage(sections: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _build_coverage(
+    sections: dict[str, dict[str, Any]], sources: tuple[str, ...] = SOURCE_KEYS
+) -> dict[str, Any]:
     rows = []
-    for key in SOURCE_KEYS:
+    for key in sources:
         sec = sections[key]
         note = sec.get("reason") or (
             "Collected" if sec["status"] == "ok" else sec.get("how_to_enable") or ""
@@ -574,10 +577,21 @@ def build_slide_data(
     account_ids: list[str],
     period_start: str,
     period_end: str,
+    sources: tuple[str, ...] = SOURCE_KEYS,
 ) -> dict[str, Any]:
-    """Convert raw collector output to validated slide_data dict."""
+    """Convert raw collector output to validated slide_data dict.
+
+    ``sources`` is what this report collects. Any other source gets a placeholder
+    section (the schema needs every key) that is excluded from coverage and counts."""
     period_label = f"{period_start[:7]} to {period_end[:7]}"
-    base_sections = {k: _section_from_raw(raw.get(k)) for k in SOURCE_KEYS}
+    base_sections = {
+        k: (
+            _section_from_raw(raw.get(k))
+            if k in sources
+            else _envelope("insufficient", reason="Not part of this review.")
+        )
+        for k in SOURCE_KEYS
+    }
 
     cost = _build_cost(base_sections["cost"])
     commitments = _build_commitments(base_sections["commitments"])
@@ -603,8 +617,9 @@ def build_slide_data(
         commitments=commitments,
         sections=built,
         account_ids=account_ids,
+        sources=sources,
     )
-    coverage = _build_coverage(built)
+    coverage = _build_coverage(built, sources)
 
     # Canonical, account-stamped tables drive the list-based facts below.
     try:
@@ -721,18 +736,18 @@ def build_slide_data(
         if any(
             ((built[k].get("data") or {}).get("per_account_status") or {}).get(aid) == "ok"
             or (built[k].get("per_account") or {}).get(aid) == "ok"
-            for k in SOURCE_KEYS
+            for k in sources
             if built[k]["status"] == "ok"
         )
-    ) or (len(account_ids) if any(built[k]["status"] == "ok" for k in SOURCE_KEYS) else 0)
-    sources_ok = sum(1 for k in SOURCE_KEYS if built[k]["status"] == "ok")
+    ) or (len(account_ids) if any(built[k]["status"] == "ok" for k in sources) else 0)
+    sources_ok = sum(1 for k in sources if built[k]["status"] == "ok")
     coverage["facts"] = [
         f.to_dict()
         for f in build_coverage_facts(
             accounts_ok=accounts_ok,
             accounts_total=len(account_ids),
             sources_ok=sources_ok,
-            sources_total=len(SOURCE_KEYS),
+            sources_total=len(sources),
         )
     ]
     coverage["profile"] = build_profile(

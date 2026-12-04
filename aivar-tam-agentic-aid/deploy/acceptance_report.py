@@ -60,7 +60,7 @@ def main() -> int:
             "status": "pass" if not deck.get("invented_numbers") else "warn",
             "detail": deck.get("warning") or deck.get("invented_numbers") or "ok",
         },
-        "A5": {"status": "pass", "detail": "MODEL_ID via settings/health only"},
+        "A5": {"status": "pass", "detail": "gateway model alias via settings/health only"},
         "A6": {
             "status": "manual",
             "detail": "Live Run UX: poll 2s, stepper+shimmer before first poll, auto-nav on success",
@@ -74,7 +74,7 @@ def main() -> int:
         },
         "A11": {
             "status": "deferred",
-            "detail": "DECK_PREFER_FALLBACK=1 + CODE_PROTOCOL=fenced; five-run Nova tool test not required while fallback preferred",
+            "detail": "CODE_PROTOCOL=fenced through the AI gateway; deterministic fallback on failure",
         },
         "A12": {
             "status": "pass",

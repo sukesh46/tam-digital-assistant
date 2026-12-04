@@ -16,29 +16,22 @@ Parameters:
   ApiLambdaKey:
     Type: String
     Default: lambda/api.zip
-  ModelId:
+  CrossAccountMode:
     Type: String
-    Default: apac.amazon.nova-micro-v1:0
-  ModelRegion:
+    Default: "off"
+    AllowedValues: ["off", external_id]
+    Description: >
+      off = assume the review role without ExternalId (testing).
+      external_id = read the per-account ExternalId from SSM and send it; the review role
+      may then live in other accounts.
+  ReadonlyRoleName:
     Type: String
-    Default: ap-south-1
-  ModelProvider:
+    Default: AivarTAM-ReadOnly-Review
+    Description: Name of the customer review role the runtime assumes in each account.
+  ExternalIdParamPrefix:
     Type: String
-    Default: bedrock
-    AllowedValues: [bedrock, litellm]
-    Description: Deck-build LLM path. litellm uses OpenAI-compatible proxy + secret.
-  LiteLLMBaseUrl:
-    Type: String
-    Default: ""
-    Description: LiteLLM base URL (no trailing path). Empty when ModelProvider=bedrock.
-  LiteLLMModel:
-    Type: String
-    Default: ""
-    Description: Model alias sent to LiteLLM (e.g. claude-sonnet-5-5).
-  LiteLLMSecretArn:
-    Type: String
-    Default: ""
-    Description: Secrets Manager ARN for the LiteLLM API key (bare token or JSON).
+    Default: /aivar-tam-aid/external-id
+    Description: SSM SecureString prefix; the parameter is <prefix>/<account_id>. Used only when CrossAccountMode=external_id.
   PortfolioSeedTamId:
     Type: String
     Default: tam-sukesh
@@ -117,10 +110,14 @@ Parameters:
     Description: Light/repair model alias (# TODO(input-needed)).
   LlmTimeoutSeconds:
     Type: Number
-    Default: 120
+    Default: 60
   LlmMaxAttempts:
     Type: Number
-    Default: 4
+    Default: 3
+  LlmBuildBudgetSeconds:
+    Type: Number
+    Default: 300
+    Description: Wall-clock budget for model-authored sections; the rest use the deterministic fallback.
   LlmDigestMaxChars:
     Type: Number
     Default: 12000
@@ -132,9 +129,22 @@ Parameters:
     Default: snippets
     AllowedValues: [spec, snippets]
 
+Rules:
+  GatewayConfiguredWhenModelIsUsed:
+    RuleCondition: !Equals [!Ref DeckPreferFallback, "0"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref LlmGatewayBaseUrl, "https://PLACEHOLDER-ai-gateway.example"]]
+        AssertDescription: Set LlmGatewayBaseUrl before turning the model on (DeckPreferFallback=0).
+      - Assert: !Not [!Equals [!Ref LlmGatewaySecretArn, ""]]
+        AssertDescription: Set LlmGatewaySecretArn before turning the model on (DeckPreferFallback=0).
+      - Assert: !Not [!Equals [!Ref LlmModelAuthor, "PLACEHOLDER_SONNET_5_5"]]
+        AssertDescription: Set LlmModelAuthor to the gateway alias for Sonnet 5.5.
+      - Assert: !Not [!Equals [!Ref LlmModelLight, "PLACEHOLDER_HAIKU_5_5"]]
+        AssertDescription: Set LlmModelLight to the gateway alias for Haiku 5.5.
+
 Conditions:
   IsMicrovm: !Equals [!Ref ExecutionMode, microvm]
-  HasLiteLLMSecret: !Not [!Equals [!Ref LiteLLMSecretArn, ""]]
+  ExternalIdOn: !Equals [!Ref CrossAccountMode, external_id]
   HasLlmGatewaySecret: !Not [!Equals [!Ref LlmGatewaySecretArn, ""]]
 
 Resources:
@@ -305,14 +315,6 @@ Resources:
                   - xray:PutTraceSegments
                   - xray:PutTelemetryRecords
                 Resource: "*"
-              - Sid: BedrockModel
-                Effect: Allow
-                Action:
-                  - bedrock:InvokeModel
-                  - bedrock:InvokeModelWithResponseStream
-                  - bedrock:Converse
-                  - bedrock:ConverseStream
-                Resource: "*"
               - Sid: CodeInterpreter
                 Effect: Allow
                 Action:
@@ -324,7 +326,17 @@ Resources:
               - Sid: AssumeReadOnly
                 Effect: Allow
                 Action: sts:AssumeRole
-                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${PrefixName}-readonly"
+                Resource: !Sub
+                  - "arn:aws:iam::${ReviewAccounts}:role/${ReadonlyRoleName}"
+                  - ReviewAccounts: !If [ExternalIdOn, "*", !Ref "AWS::AccountId"]
+              - !If
+                - ExternalIdOn
+                - Sid: ReadExternalIds
+                  Effect: Allow
+                  Action:
+                    - ssm:GetParameter
+                  Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ExternalIdParamPrefix}/*"
+                - !Ref AWS::NoValue
               - Sid: JobsWrite
                 Effect: Allow
                 Action:
@@ -357,14 +369,6 @@ Resources:
                   - states:SendTaskFailure
                   - states:SendTaskHeartbeat
                 Resource: "*"
-              - !If
-                - HasLiteLLMSecret
-                - Sid: LiteLLMSecret
-                  Effect: Allow
-                  Action:
-                    - secretsmanager:GetSecretValue
-                  Resource: !Ref LiteLLMSecretArn
-                - !Ref AWS::NoValue
               - !If
                 - HasLlmGatewaySecret
                 - Sid: LlmGatewaySecret
@@ -468,10 +472,6 @@ Resources:
         S3Key: !Ref ApiLambdaKey
       Environment:
         Variables:
-          MODEL_ID: !Ref ModelId
-          MODEL_REGION: !Ref ModelRegion
-          MODEL_PROVIDER: !Ref ModelProvider
-          LITELLM_MODEL: !Ref LiteLLMModel
           JOBS_TABLE: !Ref JobsTable
           PORTFOLIOS_TABLE: !Ref PortfoliosTable
           REGISTRY_TABLE: !Ref RegistryTable
@@ -479,9 +479,9 @@ Resources:
           AGENT_RUNTIME_ARN: !GetAtt AgentRuntime.AgentRuntimeArn
           DEFAULT_TAM_ID: !Ref PortfolioSeedTamId
           STACK_PREFIX: !Ref PrefixName
-          READONLY_ROLE_NAME: !Sub "${PrefixName}-readonly"
+          READONLY_ROLE_NAME: !Ref ReadonlyRoleName
           EXECUTION_MODE: !Ref ExecutionMode
-          CROSS_ACCOUNT_MODE: "off"
+          CROSS_ACCOUNT_MODE: !Ref CrossAccountMode
           MAX_ACCOUNTS_PER_JOB: !Sub "${MaxAccountsPerJob}"
           DECK_AUTHORING_MODE: !Ref DeckAuthoringMode
           LLM_GATEWAY_BASE_URL: !Ref LlmGatewayBaseUrl
@@ -583,32 +583,28 @@ Resources:
         MaxLifetime: 28800
       EnvironmentVariables:
         AWS_REGION: !Ref AWS::Region
-        MODEL_ID: !Ref ModelId
-        MODEL_REGION: !Ref ModelRegion
-        MODEL_PROVIDER: !Ref ModelProvider
-        LITELLM_BASE_URL: !Ref LiteLLMBaseUrl
-        LITELLM_MODEL: !Ref LiteLLMModel
-        LITELLM_SECRET_ARN: !Ref LiteLLMSecretArn
         LLM_GATEWAY_BASE_URL: !Ref LlmGatewayBaseUrl
         LLM_GATEWAY_SECRET_ARN: !Ref LlmGatewaySecretArn
         LLM_MODEL_AUTHOR: !Ref LlmModelAuthor
         LLM_MODEL_LIGHT: !Ref LlmModelLight
         LLM_TIMEOUT_SECONDS: !Sub "${LlmTimeoutSeconds}"
         LLM_MAX_ATTEMPTS: !Sub "${LlmMaxAttempts}"
+        LLM_BUILD_BUDGET_SECONDS: !Sub "${LlmBuildBudgetSeconds}"
         LLM_DIGEST_MAX_CHARS: !Sub "${LlmDigestMaxChars}"
         LLM_PROMPT_VERSION: !Ref LlmPromptVersion
         DECK_AUTHORING_MODE: !Ref DeckAuthoringMode
         JOBS_TABLE: !Ref JobsTable
         REGISTRY_TABLE: !Ref RegistryTable
         OUTPUT_BUCKET: !Ref OutputsBucket
-        READONLY_ROLE_NAME: !Sub "${PrefixName}-readonly"
+        READONLY_ROLE_NAME: !Ref ReadonlyRoleName
         SKILL_MODE: !Ref SkillMode
         CODE_PROTOCOL: !Ref CodeProtocol
         DECK_PREFER_FALLBACK: !Ref DeckPreferFallback
         DEFAULT_TAM_ID: !Ref PortfolioSeedTamId
         STACK_PREFIX: !Ref PrefixName
         EXECUTION_MODE: !Ref ExecutionMode
-        CROSS_ACCOUNT_MODE: "off"
+        CROSS_ACCOUNT_MODE: !Ref CrossAccountMode
+        EXTERNAL_ID_PARAM_PREFIX: !Ref ExternalIdParamPrefix
         MAX_ACCOUNTS_PER_JOB: !Sub "${MaxAccountsPerJob}"
         COLLECT_GLOBAL_WORKERS: !Sub "${CollectGlobalWorkers}"
         COLLECT_PER_ACCOUNT_CONCURRENCY: !Sub "${CollectPerAccountConcurrency}"

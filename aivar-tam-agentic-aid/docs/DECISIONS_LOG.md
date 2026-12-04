@@ -212,3 +212,19 @@ Audit of feat/phase-9 found wiring gaps and bugs; fixed test-first. Decisions wo
 - **Registry:** `GET /registry` answers `If-None-Match` (strong, weak, lists, `*`) from the single version item without scanning; job polling and downloads no longer load the registry/portfolio; `put_org`/`put_account` are single DynamoDB transactions; the seed CLI validates the whole file first (digits, duplicates, cross-org conflicts, statuses), reports removals as not applied, and requires `--allow-verified` to write `verified`. The registry table is `Retain` + point-in-time recovery (teardown no longer deletes it; delete it deliberately).
 - **Frontend:** registry polling honours 304 and keeps data; 403 `registry_access_denied` is surfaced (legacy `/portfolio` only on 404); "New" pill, toast, `management_is_member` banner, filters, organisation cards, dynamic virtualisation, 8-source progress, per-account progress, component tests (116 frontend tests).
 - Still open (owner): everything listed under "Open questions (still owner)" above, plus approval of the IAM wiring for `CROSS_ACCOUNT_MODE=external_id` and removal of `BedrockModel`.
+
+## Member deploy readiness (gateway-only, honest progress)
+
+- **Gateway only:** removed the Bedrock path (`_bedrock_fenced`, `MODEL_ID/REGION/PROVIDER`, `LITELLM_*`, the `model_client` shim, the preflight Converse smoke) and the `BedrockModel`/LiteLLM IAM statements and stack parameters. `tests/test_llm_boundary.py` and `tests/test_app_stack_phase9.py` now fail if any of it returns. `docs/proposals/phase9-bedrock-removal.md` is applied.
+- **ExternalId switch:** `CrossAccountMode` (off | external_id), `ReadonlyRoleName`, `ExternalIdParamPrefix` stack parameters; `ssm:GetParameter` and the cross-account `sts:AssumeRole` resource are granted only when the switch is on. `20-customer-readonly.yaml` takes an optional `ExternalId` (empty = no condition).
+- **Review role trims:** dropped `support:DescribeSeverityLevels` and `sts:GetCallerIdentity` (never called / always allowed).
+- **LLM bounds:** 60 s timeout, 3 attempts, `LLM_BUILD_BUDGET_SECONDS=300`, breaker after two failed sections; a CloudFormation Rule refuses placeholder gateway values when `DeckPreferFallback=0`.
+- **Mode 1 saving:** member tasks no longer repeat the payer-scoped billed calls (cost, commitments, optimization) when a payer task covers them.
+- **Honest progress:** jobs now carry `source_totals` and `source_progress` (idempotent per source and unit); the UI bar is `len(progress) / total`.
+- **Left for the owner:** `deploy/deploy_phase6.sh` is stale (hard-coded Nova, old parameters) and should be deleted; API access control is parked (the API is open to anyone with the URL).
+
+## Collection follows the report type; API package fix
+
+- **Report-driven collection:** `config/report_catalog.py` is the single catalogue of sources and per-report source lists. The SBR deck has no network or cross-account slides, so the SBR collects seven sources (no `cross_account`); the QBR collects all eight. The list drives member task `skip_sources`, merge, normalisation (coverage rows, executive `sources_total`, coverage facts), `insufficient_sections`, the model digest (`meta.excluded_sources`), job progress totals and the UI bars (`sources_excluded`).
+- **Fixed on the way:** the executive KPI hard-coded `sources_total = 7` while coverage facts used 8; both now use the report's real source count.
+- **Packaging bug fixed:** `backend/api/validate.py` and `handler.py` imported `agent.pipeline.reports`, but the API/dispatcher zip contains only `backend/` and `config/`, so the deployed API would have failed at import. The shared pieces now live in `config/`, and `tests/test_report_sources.py` imports the handler from a backend+config-only copy.

@@ -1,13 +1,11 @@
 @import "tailwindcss";
 
 @theme {
-  --color-page-bg: #ebebeb;
-  --color-page-bg-end: #f4f4f5;
-  --color-card: #ffffff;
+    --color-card: #ffffff;
   --color-tile-bg: #f6f8fa;
   --color-hairline: #e4e4e4;
   --color-ink: #111827;
-  --color-muted: #6b7280;
+  --color-muted: #566176;
   --color-blue-1: #ecf0fb;
   --color-blue-2: #bcc9ee;
   --color-blue-3: #7591df;
@@ -26,6 +24,9 @@
   --color-chip-red-bg: #fde8e8;
   --color-chip-red-text: #c0392b;
   --color-chip-amber: #d98e04;
+  --color-amber-text: #7a4f00;
+  --color-amber-fill: #e0a21f;
+  --color-red-fill: #d9776c;
   --color-chip-amber-bg: #fff6e5;
   --color-chip-amber-border: #f5d9a8;
   --color-chip-blue-bg: #e8eefb;
@@ -48,12 +49,17 @@
     margin: 0;
     font-family: var(--font-sans);
     color: var(--color-ink);
-    background: linear-gradient(180deg, var(--color-page-bg), var(--color-page-bg-end));
+    background: #eef3fb;
+    background-image:
+      radial-gradient(1200px 600px at 15% -10%, #ffffff 0%, rgba(255, 255, 255, 0) 70%),
+      linear-gradient(165deg, #ffffff 0%, #eef3fb 45%, #dde8f8 100%);
+    background-attachment: fixed;
+    min-height: 100vh;
     -webkit-font-smoothing: antialiased;
   }
 
   *:focus-visible {
-    outline: 2px solid var(--color-blue-4);
+    outline: 2px solid var(--color-navy-700);
     outline-offset: 2px;
   }
 }
@@ -87,6 +93,35 @@
   animation: shimmer 1.4s ease-in-out infinite;
 }
 
+/* Frosted surfaces: header, account sheet, main cards. Solid when unsupported or opted out. */
+.glass {
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(15, 31, 56, 0.1);
+  box-shadow:
+    0 1px 2px rgba(15, 31, 56, 0.04),
+    0 16px 48px rgba(15, 31, 56, 0.08);
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .glass {
+    background: rgba(255, 255, 255, 0.62);
+    -webkit-backdrop-filter: blur(22px) saturate(1.4);
+    backdrop-filter: blur(22px) saturate(1.4);
+  }
+  .glass-sheet {
+    background: rgba(255, 255, 255, 0.86);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass,
+  .glass-sheet {
+    background: #ffffff !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
 }
@@ -95,5 +130,8 @@
   .animate-pulse-soft,
   .shimmer {
     animation: none !important;
+  }
+  .bar-fill {
+    transition: none !important;
   }
 }

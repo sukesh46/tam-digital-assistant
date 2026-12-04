@@ -1,23 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Search } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { createJob, getHealth } from '../api/client'
 import { loadRegistry } from '../api/registry'
 import { ApiError, type RegistryResponse } from '../api/types'
-import { FilterPopover } from '../components/FilterPopover'
-import { OrgCard } from '../components/OrgCard'
+import { AccountPicker } from '../components/AccountPicker'
 import { Toast } from '../components/Toast'
-import { VirtualList } from '../components/VirtualList'
 import { suggestedCustomerName } from '../lib/customerName'
-import {
-  countVisibleAccounts,
-  emptyFilters,
-  filterOptions,
-  filterOrganisations,
-  type RegistryFilters,
-} from '../lib/filter'
-import { pluralize, shortModelName } from '../lib/format'
+import { pluralize } from '../lib/format'
 import { rememberJob } from '../lib/localJobs'
 import {
   canUseSuggested,
@@ -31,7 +21,8 @@ import {
   monthInputToStart,
   monthInputValue,
 } from '../lib/period'
-import { loadSeen, newAccountIds, saveSeen } from '../lib/registryDiff'
+import { recognisedOrganisations } from '../lib/picker'
+import { loadRecent, rememberRecent } from '../lib/recentAccounts'
 import type { RegistrySnapshot } from '../lib/registryFetch'
 import { getRequestedBy } from '../lib/requestedBy'
 import {
@@ -42,13 +33,14 @@ import {
   selectAllInOrgCapped,
 } from '../lib/selection'
 import { generateBlocker, MAX_CUSTOMER_NAME } from '../lib/validation'
-import { useDebouncedCallback } from '../lib/useDebouncedCallback'
 import { useDraft } from '../store/draft'
 
 const REGISTRY_KEY = ['registry']
 const EMPTY_ORGS: RegistryResponse['organisations'] = []
-/** Up to this many organisations start expanded; more start collapsed. */
-const EXPAND_ALL_UP_TO = 5
+
+const FIELD_LABEL = 'text-xs font-medium text-muted'
+const FIELD_INPUT =
+  'mt-1.5 h-11 w-full rounded-xl border border-navy-900/15 bg-white/70 px-3 text-sm text-navy-900 outline-none transition focus:border-navy-900/40 focus:bg-white'
 
 export function NewReviewPage() {
   const navigate = useNavigate()
@@ -57,10 +49,9 @@ export function NewReviewPage() {
   const setAccounts = useDraft((s) => s.setAccounts)
   const setNotice = useDraft((s) => s.setNotice)
   const toast = draft.notice
-  const [filters, setFilters] = useState<RegistryFilters>(emptyFilters())
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [formError, setFormError] = useState('')
   const [mgmtBanner, setMgmtBanner] = useState<MgmtBanner | null>(null)
+  const [recent] = useState(loadRecent)
   const dismissToast = useCallback(() => setNotice(''), [setNotice])
   // A stale notice should not greet the user on their next visit.
   useEffect(() => dismissToast, [dismissToast])
@@ -81,36 +72,15 @@ export function NewReviewPage() {
 
   const registryData = registry.data?.data
   const organisations = registryData?.organisations ?? EMPTY_ORGS
+  const recognised = useMemo(() => recognisedOrganisations(organisations), [organisations])
   const maxAccounts = health.data?.max_accounts || 60
 
-  // "New" pills: compare against what the user had seen when they last left
-  // this page, then record the current registry as seen when they leave again.
-  const [seenAtOpen] = useState(() => loadSeen())
-  const newIds = useMemo(
-    () => (registryData ? newAccountIds(registryData, seenAtOpen) : new Set<string>()),
-    [registryData, seenAtOpen],
-  )
-  const latestRegistry = useRef<RegistryResponse | undefined>(undefined)
-  useEffect(() => {
-    latestRegistry.current = registryData
-  }, [registryData])
-  useEffect(() => {
-    const save = () => {
-      if (latestRegistry.current) saveSeen(latestRegistry.current)
-    }
-    window.addEventListener('pagehide', save)
-    return () => {
-      window.removeEventListener('pagehide', save)
-      save()
-    }
-  }, [])
-
-  // Drop selected accounts that left the registry (including an emptied registry).
+  // Drop selected accounts that left the registry or are no longer recognised.
   useEffect(() => {
     if (!registryData) return
     const { next, removed } = pruneRemovedAccounts(
       useDraft.getState().accountIds,
-      registryData.organisations,
+      recognisedOrganisations(registryData.organisations),
     )
     if (removed.length) {
       setAccounts(next)
@@ -122,12 +92,6 @@ export function NewReviewPage() {
     }
   }, [registryData, draft.accountIds, setAccounts, setNotice])
 
-  const filtered = useMemo(
-    () => filterOrganisations(organisations, filters),
-    [organisations, filters],
-  )
-  const options = useMemo(() => filterOptions(organisations), [organisations])
-  const visibleCount = countVisibleAccounts(filtered)
   const selectedSet = useMemo(() => new Set(draft.accountIds), [draft.accountIds])
   const orgCount = countSelectedOrgs(draft.accountIds, organisations)
   const mode = managementMode(draft.accountIds, organisations, draft.useManagement)
@@ -138,11 +102,6 @@ export function NewReviewPage() {
         ? organisations.find((o) => o.accounts.some((a) => selectedSet.has(a.account_id)))
         : undefined,
     [orgCount, organisations, selectedSet],
-  )
-
-  const onSearch = useDebouncedCallback(
-    (value: string) => setFilters((f) => ({ ...f, query: value })),
-    150,
   )
 
   // The name follows the selection until the user edits it.
@@ -184,6 +143,7 @@ export function NewReviewPage() {
       })
     },
     onSuccess: (data) => {
+      rememberRecent(draft.accountIds)
       rememberJob({
         job_id: data.job_id,
         customer_name: customerName.trim(),
@@ -212,20 +172,51 @@ export function NewReviewPage() {
     setNotice(selectAllCapMessage({ ...r, maxAccounts }))
   }
 
+  const startReview = () => {
+    setFormError('')
+    setMgmtBanner(null)
+    mutation.mutate()
+  }
+
   return (
-    <div className="space-y-6 pb-28">
-      <div>
-        <h2 className="text-[22px] font-semibold text-navy-900">New review</h2>
-        <p className="mt-1 text-sm text-muted">
-          Tick the customers&apos; accounts to include in one deck.
-        </p>
-      </div>
+    <section className="glass space-y-7 rounded-[28px] p-6 sm:p-9">
+      <h1 className="text-[28px] font-semibold tracking-tight text-navy-900">
+        New review
+      </h1>
 
       {toast ? <Toast message={toast} onDismiss={dismissToast} /> : null}
 
+      {registry.isLoading ? (
+        <div className="shimmer h-12 rounded-2xl" aria-busy="true" />
+      ) : registry.isError ? (
+        <p className="text-sm text-chip-red-text" role="alert">
+          {registry.error instanceof ApiError &&
+          registry.error.code === 'registry_access_denied'
+            ? 'Access to the account registry was denied. '
+            : 'Could not load the registry. '}
+          {registry.error.message}
+        </p>
+      ) : (
+        <AccountPicker
+          organisations={recognised}
+          selected={draft.accountIds}
+          recent={recent}
+          maxAccounts={maxAccounts}
+          onToggle={(id) => {
+            if (!selectedSet.has(id) && draft.accountIds.length >= maxAccounts) {
+              setNotice(`You can include up to ${pluralize(maxAccounts, 'account')}.`)
+              return
+            }
+            draft.toggleAccount(id, maxAccounts)
+          }}
+          onSelectAll={selectAll}
+          onClear={(org) => setAccounts(clearOrgSelection(draft.accountIds, org))}
+        />
+      )}
+
       {mgmtBanner ? (
         <div
-          className="rounded-[14px] border border-chip-amber-border bg-chip-amber-bg px-4 py-3 text-sm text-ink"
+          className="rounded-2xl border border-chip-amber-border bg-chip-amber-bg px-4 py-3 text-sm text-ink"
           role="status"
         >
           <p>
@@ -234,11 +225,11 @@ export function NewReviewPage() {
               ? ` Its management account is ${mgmtBanner.suggested}.`
               : ''}
           </p>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
+          <div className="mt-2 flex flex-wrap items-center gap-3">
             {canUseSuggested(mgmtBanner, selectedOrg) ? (
               <button
                 type="button"
-                className="rounded-[8px] bg-white px-3 py-1.5 text-xs font-semibold text-navy-700 shadow-sm"
+                className="rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-navy-700 shadow-sm"
                 onClick={() => {
                   draft.setUseManagement(true)
                   setMgmtBanner(null)
@@ -259,118 +250,41 @@ export function NewReviewPage() {
         </div>
       ) : null}
 
-      {spansOrgs && draft.accountIds.length > 0 ? (
-        <p
-          className="rounded-[12px] border border-chip-amber-border bg-chip-amber-bg px-3 py-2 text-sm text-ink"
-          role="status"
-        >
-          Cost data will be collected per account because the selection spans
-          organisations.
-        </p>
-      ) : null}
-
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative min-w-[220px] flex-1">
-          <Search
-            size={16}
-            aria-hidden
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
-          />
-          <input
-            type="search"
-            aria-label="Search accounts"
-            defaultValue=""
-            onChange={(e) => onSearch(e.target.value)}
-            placeholder="Search name or account ID"
-            className="w-full rounded-[14px] border border-hairline bg-tile-bg py-2 pl-9 pr-3 text-sm outline-none focus:border-navy-700"
-          />
-        </div>
-        <FilterPopover filters={filters} options={options} onChange={setFilters} />
-        <p className="text-xs text-muted" aria-live="polite">
-          {`${pluralize(visibleCount, 'result')}${
-            filters.query ? ` for “${filters.query}”` : ''
-          }`}
-        </p>
-      </div>
-
-      {registry.isLoading ? (
-        <div className="space-y-2">
-          {Array.from({ length: 3 }, (_, i) => (
-            <div key={i} className="shimmer h-24 rounded-[14px]" />
-          ))}
-        </div>
-      ) : registry.isError ? (
-        <p className="text-sm text-chip-red-text" role="alert">
-          {registry.error instanceof ApiError &&
-          registry.error.code === 'registry_access_denied'
-            ? 'Access to the account registry was denied. '
-            : 'Could not load the registry. '}
-          {registry.error.message}
-        </p>
-      ) : filtered.length === 0 ? (
-        <p className="rounded-[14px] border border-hairline px-4 py-6 text-center text-sm text-muted">
-          {organisations.length === 0
-            ? 'No organisations in the registry yet.'
-            : 'No accounts match your search or filters.'}
-        </p>
-      ) : (
-        <VirtualList
-          items={filtered}
-          getKey={(org) => org.org_id}
-          estimateSize={120}
-          className="max-h-[520px] rounded-[14px] border border-hairline"
-          label="Organisations"
-          renderItem={(org) => (
-            <OrgCard
-              org={org}
-              expanded={expanded[org.org_id] ?? organisations.length <= EXPAND_ALL_UP_TO}
-              selected={selectedSet}
-              maxAccounts={maxAccounts}
-              newIds={newIds}
-              onToggleExpand={() =>
-                setExpanded((e) => ({
-                  ...e,
-                  [org.org_id]: !(e[org.org_id] ?? organisations.length <= EXPAND_ALL_UP_TO),
-                }))
-              }
-              onToggleAccount={(id) => draft.toggleAccount(id, maxAccounts)}
-              onSelectAll={() => selectAll(org)}
-              onClear={() => setAccounts(clearOrgSelection(draft.accountIds, org))}
-            />
-          )}
-        />
-      )}
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        <label className="block">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
-            Customer name on the deck
-          </span>
-          <input
-            value={customerName}
-            onChange={(e) => draft.setCustomerName(e.target.value)}
-            maxLength={MAX_CUSTOMER_NAME}
-            className="mt-1 w-full rounded-[14px] border border-hairline px-3 py-2.5 text-sm outline-none focus:border-navy-700"
-          />
-        </label>
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-5">
+        <fieldset>
+          <legend className="sr-only">Report type</legend>
+          <div className="inline-flex rounded-full bg-navy-900/[0.07] p-1">
+            {(['qbr', 'sbr'] as const).map((t) => (
+              <label key={t} className="cursor-pointer">
+                <input
+                  type="radio"
+                  name="report-type"
+                  value={t}
+                  checked={draft.reportType === t}
+                  onChange={() => draft.setReportType(t)}
+                  className="peer sr-only"
+                />
+                <span className="block rounded-full px-6 py-2 text-sm font-semibold text-navy-700 transition peer-checked:bg-navy-900 peer-checked:text-white peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-navy-700">
+                  {t.toUpperCase()}
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
         <div className="grid grid-cols-2 gap-3">
           <label className="block">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
-              Period start
-            </span>
+            <span className={FIELD_LABEL}>From</span>
             <input
               type="month"
               value={monthInputValue(draft.periodStart)}
               onChange={(e) =>
                 draft.setPeriod(monthInputToStart(e.target.value) ?? '', draft.periodEnd)
               }
-              className="mt-1 w-full rounded-[14px] border border-hairline px-3 py-2.5 text-sm outline-none focus:border-navy-700"
+              className={FIELD_INPUT}
             />
           </label>
           <label className="block">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
-              Period end
-            </span>
+            <span className={FIELD_LABEL}>To</span>
             <input
               type="month"
               value={exclusiveEndToMonthInput(draft.periodEnd)}
@@ -380,23 +294,43 @@ export function NewReviewPage() {
                   monthInputToExclusiveEnd(e.target.value) ?? '',
                 )
               }
-              className="mt-1 w-full rounded-[14px] border border-hairline px-3 py-2.5 text-sm outline-none focus:border-navy-700"
+              className={FIELD_INPUT}
             />
           </label>
         </div>
       </div>
 
-      <p className="text-xs text-muted">
-        Model {shortModelName(health.data?.model_id || '…')}
-        {health.data?.max_accounts
-          ? ` · max ${pluralize(health.data.max_accounts, 'account')}`
-          : ''}
-      </p>
+      <label className="block">
+        <span className={FIELD_LABEL}>Customer name</span>
+        <input
+          value={customerName}
+          onChange={(e) => draft.setCustomerName(e.target.value)}
+          maxLength={MAX_CUSTOMER_NAME}
+          className={FIELD_INPUT}
+        />
+      </label>
 
+      {mode.qualifies ? (
+        <label className="flex cursor-pointer items-center justify-between gap-4 text-sm text-navy-900">
+          Use the management account for cost data
+          <input
+            type="checkbox"
+            role="switch"
+            checked={draft.useManagement}
+            onChange={(e) => draft.setUseManagement(e.target.checked)}
+            className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-navy-900/20 transition checked:bg-navy-900 after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:shadow after:transition-transform after:content-[''] checked:after:translate-x-5"
+          />
+        </label>
+      ) : null}
+
+      {spansOrgs && draft.accountIds.length > 0 ? (
+        <p className="text-sm text-muted" role="status">
+          This selection spans customers, so cost is collected per account.
+        </p>
+      ) : null}
       {softWarn && !blocker ? (
-        <p className="text-sm text-chip-amber" role="status">
-          Large selections take longer and cost more (Cost Explorer is billed per
-          request).
+        <p className="text-sm text-amber-text" role="status">
+          Large selections take longer.
         </p>
       ) : null}
       {formError ? (
@@ -405,65 +339,22 @@ export function NewReviewPage() {
         </p>
       ) : null}
 
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-hairline bg-white/95 px-4 py-3 backdrop-blur lg:left-56">
-        <div className="mx-auto flex max-w-[1120px] flex-wrap items-center gap-3">
-          <span className="text-sm text-navy-900" aria-live="polite">
-            {`${pluralize(draft.accountIds.length, 'account')} · ${pluralize(orgCount, 'organisation')}`}
-          </span>
-          <div
-            className="inline-flex rounded-full bg-tile-bg p-1"
-            role="group"
-            aria-label="Report type"
-          >
-            {(['sbr', 'qbr'] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                aria-pressed={draft.reportType === t}
-                className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                  draft.reportType === t ? 'bg-navy-900 text-white' : 'text-muted'
-                }`}
-                onClick={() => draft.setReportType(t)}
-              >
-                {t.toUpperCase()}
-              </button>
-            ))}
-          </div>
-          {mode.qualifies ? (
-            <label className="inline-flex items-center gap-2 text-sm text-ink">
-              <input
-                type="checkbox"
-                checked={draft.useManagement}
-                onChange={(e) => draft.setUseManagement(e.target.checked)}
-                className="accent-navy-900"
-              />
-              Use management account for cost data
-            </label>
-          ) : null}
-          {blocker ? (
-            <p
-              id="generate-reason"
-              className="min-w-0 flex-1 text-xs text-chip-amber"
-              role="status"
-            >
-              {blocker}
-            </p>
-          ) : null}
-          <button
-            type="button"
-            disabled={Boolean(blocker) || mutation.isPending}
-            aria-describedby={blocker ? 'generate-reason' : undefined}
-            onClick={() => {
-              setFormError('')
-              setMgmtBanner(null)
-              mutation.mutate()
-            }}
-            className="ml-auto rounded-[14px] bg-navy-900 px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {mutation.isPending ? 'Starting…' : `Generate ${draft.reportType.toUpperCase()}`}
-          </button>
-        </div>
+      <div className="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-end">
+        {blocker ? (
+          <p id="generate-reason" className="text-sm text-muted sm:mr-auto" role="status">
+            {blocker}
+          </p>
+        ) : null}
+        <button
+          type="button"
+          disabled={Boolean(blocker) || mutation.isPending}
+          aria-describedby={blocker ? 'generate-reason' : undefined}
+          onClick={startReview}
+          className="h-12 rounded-full bg-navy-900 px-8 text-[15px] font-semibold text-white shadow-[0_8px_24px_rgba(15,31,56,0.25)] transition hover:bg-navy-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+        >
+          {mutation.isPending ? 'Starting…' : 'Start review'}
+        </button>
       </div>
-    </div>
+    </section>
   )
 }

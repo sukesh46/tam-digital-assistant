@@ -1,7 +1,4 @@
-"""LiteLLM / Bedrock model client unit tests (no live network).
-
-Imports go through the deprecated shim and agent.llm.client.
-"""
+"""AI-gateway client unit tests (no live network). The gateway is the only LLM path."""
 
 from __future__ import annotations
 
@@ -19,13 +16,6 @@ if str(ROOT) not in sys.path:
 
 _ENV_KEYS = (
     "AWS_REGION",
-    "MODEL_ID",
-    "MODEL_REGION",
-    "MODEL_PROVIDER",
-    "LITELLM_BASE_URL",
-    "LITELLM_MODEL",
-    "LITELLM_API_KEY",
-    "LITELLM_SECRET_ARN",
     "LLM_GATEWAY_BASE_URL",
     "LLM_GATEWAY_API_KEY",
     "SKILL_MODE",
@@ -48,7 +38,7 @@ def _reload_settings(monkeypatch: pytest.MonkeyPatch, **env: str):
 
 
 def test_extract_chat_completion_text_string() -> None:
-    from agent.pipeline.build.model_client import extract_chat_completion_text
+    from agent.llm.client import extract_chat_completion_text
 
     text = extract_chat_completion_text(
         {"choices": [{"message": {"content": "```python\nprint(1)\n```"}}]}
@@ -57,7 +47,7 @@ def test_extract_chat_completion_text_string() -> None:
 
 
 def test_extract_chat_completion_text_blocks() -> None:
-    from agent.pipeline.build.model_client import extract_chat_completion_text
+    from agent.llm.client import extract_chat_completion_text
 
     text = extract_chat_completion_text(
         {
@@ -77,24 +67,23 @@ def test_extract_chat_completion_text_blocks() -> None:
 
 
 def test_extract_chat_completion_text_empty_raises() -> None:
-    from agent.pipeline.build.model_client import extract_chat_completion_text
+    from agent.llm.client import extract_chat_completion_text
 
     with pytest.raises(RuntimeError, match="no choices"):
         extract_chat_completion_text({"choices": []})
 
 
-def test_litellm_fenced_posts_openai_shape(
+def test_gateway_fenced_posts_openai_shape(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from agent.llm import client as llm_client
-    from agent.pipeline.build import model_client
 
     settings = _reload_settings(
         monkeypatch,
-        MODEL_PROVIDER="litellm",
-        LITELLM_BASE_URL="https://litellm.example",
-        LITELLM_MODEL="claude-sonnet-5-5",
-        LITELLM_API_KEY="sk-test-not-real",
+        LLM_GATEWAY_BASE_URL="https://gateway.example",
+        LLM_MODEL_AUTHOR="claude-sonnet-5-5",
+        LLM_MODEL_LIGHT="claude-haiku-5-5",
+        LLM_GATEWAY_API_KEY="sk-test-not-real",
     )
 
     captured: dict[str, Any] = {}
@@ -119,45 +108,42 @@ def test_litellm_fenced_posts_openai_shape(
                 }
             ).encode("utf-8")
 
-    def fake_urlopen(req, timeout=120):  # noqa: ANN001
+    def fake_urlopen(req, timeout=60):  # noqa: ANN001
         captured["url"] = req.full_url
         captured["auth"] = req.get_header("Authorization")
         captured["body"] = json.loads(req.data.decode("utf-8"))
         return _Resp()
 
     monkeypatch.setattr(llm_client.urllib.request, "urlopen", fake_urlopen)
-    out = model_client.generate_fenced_python(
+    out = llm_client.generate_fenced_python(
         system="sys",
         user="user",
         settings=settings,
     )
     assert "add_kpi_row" in out
-    assert captured["url"] == "https://litellm.example/chat/completions"
+    assert captured["url"] == "https://gateway.example/chat/completions"
     assert captured["body"]["model"] == "claude-sonnet-5-5"
     assert captured["body"]["messages"][0]["role"] == "system"
     assert captured["auth"] == "Bearer sk-test-not-real"
 
 
-def test_resolve_litellm_api_key_prefers_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    from agent.pipeline.build.model_client import resolve_litellm_api_key
+def test_unconfigured_gateway_fails_fast_without_a_network_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agent.llm import client as llm_client
 
-    settings = _reload_settings(
-        monkeypatch,
-        MODEL_PROVIDER="litellm",
-        LITELLM_API_KEY="from-env",
-        LITELLM_SECRET_ARN="arn:aws:secretsmanager:us-east-1:123:secret:x",
-    )
-    assert resolve_litellm_api_key(settings) == "from-env"
+    settings = _reload_settings(monkeypatch, LLM_MODEL_AUTHOR="claude-sonnet-5-5")
+
+    def boom(*_a, **_k):  # noqa: ANN002, ANN003
+        raise AssertionError("must not call the network")
+
+    monkeypatch.setattr(llm_client.urllib.request, "urlopen", boom)
+    with pytest.raises(RuntimeError, match="LLM_GATEWAY_BASE_URL"):
+        llm_client.generate_fenced_python(system="s", user="u", settings=settings)
 
 
-def test_litellm_requires_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    from agent.pipeline.build import model_client
+def test_no_other_provider_code_remains() -> None:
+    from agent.llm import client as llm_client
 
-    settings = _reload_settings(
-        monkeypatch,
-        MODEL_PROVIDER="litellm",
-        LITELLM_MODEL="claude-sonnet-5-5",
-        LITELLM_API_KEY="sk-x",
-    )
-    with pytest.raises(RuntimeError, match="LITELLM_BASE_URL"):
-        model_client.generate_fenced_python(system="s", user="u", settings=settings)
+    assert not hasattr(llm_client, "_bedrock_fenced")
+    assert not hasattr(llm_client, "resolve_litellm_api_key")

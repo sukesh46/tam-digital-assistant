@@ -20,6 +20,8 @@ class Task:
     org_account_ids: tuple[str, ...] | None = None  # ListAccounts once per job; None = unknown
     external_id_param: str | None = None
     requested_by: str | None = None
+    # Sources this unit must not collect (payer-scoped ones when a payer task covers them).
+    skip_sources: tuple[str, ...] = ()
 
     def to_payload(self) -> dict[str, Any]:
         """JSON-safe form carried through Step Functions to the worker."""
@@ -34,6 +36,7 @@ class Task:
             ),
             "external_id_param": self.external_id_param or "",
             "requested_by": self.requested_by or "",
+            "skip_sources": list(self.skip_sources),
         }
 
     @classmethod
@@ -53,6 +56,7 @@ class Task:
             requested_by=(str(payload["requested_by"]) or None)
             if payload.get("requested_by")
             else None,
+            skip_sources=tuple(str(s) for s in (payload.get("skip_sources") or [])),
         )
 
 

@@ -11,9 +11,12 @@ Parameters:
     AllowedPattern: "^[0-9]{12}$"
   ExternalId:
     Type: String
-    Description: Unique ExternalId issued by the app operator for this customer. Never reuse across customers.
-    MinLength: 8
-    MaxLength: 1224
+    Default: ""
+    Description: >
+      Leave empty while testing (the app runs with CROSS_ACCOUNT_MODE=off). When the app
+      is switched to external_id, set the unique ExternalId issued for this customer
+      (never reuse across customers) and update the stack.
+    AllowedPattern: "^$|^[A-Za-z0-9+=,.@:/-]{8,1224}$"
     NoEcho: true
   RoleName:
     Type: String
@@ -26,6 +29,9 @@ Parameters:
     Type: String
     Default: aivar-tam-aid-runtime-role
     Description: Name of the runtime role in the agent account.
+
+Conditions:
+  RequireExternalId: !Not [!Equals [!Ref ExternalId, ""]]
 
 Resources:
   ReadOnlyReviewRole:
@@ -42,9 +48,11 @@ Resources:
             Principal:
               AWS: !Sub "arn:aws:iam::${AgentAccountId}:role/${RuntimeRoleName}"
             Action: sts:AssumeRole
-            Condition:
-              StringEquals:
-                sts:ExternalId: !Ref ExternalId
+            Condition: !If
+              - RequireExternalId
+              - StringEquals:
+                  sts:ExternalId: !Ref ExternalId
+              - !Ref AWS::NoValue
           # --- SAME-ACCOUNT TEST MODE (uncomment and comment the statement above) ---
           # Principal uses account root + PrincipalArn condition to avoid a circular
           # trust between this role and the runtime role.
@@ -90,7 +98,6 @@ Resources:
                 Action:
                   - support:DescribeTrustedAdvisor*
                   - support:DescribeCases
-                  - support:DescribeSeverityLevels
                 Resource: "*"
               - Sid: ComputeInventoryRead
                 Effect: Allow
@@ -127,11 +134,6 @@ Resources:
                 Action:
                   - organizations:ListAccounts
                   - organizations:DescribeOrganization
-                Resource: "*"
-              - Sid: StsIdentity
-                Effect: Allow
-                Action:
-                  - sts:GetCallerIdentity
                 Resource: "*"
       Tags:
         - Key: Project

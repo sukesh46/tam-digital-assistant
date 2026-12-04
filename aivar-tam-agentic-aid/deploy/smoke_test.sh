@@ -32,7 +32,7 @@ if [[ -d "$ROOT/.git" ]]; then
   fi
 fi
 
-echo "==> A5/health via API (MODEL_ID from settings alone)"
+echo "==> A5/health via API (gateway model alias from settings)"
 HEALTH="$(curl -sS "$API/api/health")"
 echo "$HEALTH" | tee "$OUT_DIR/health.json"
 echo "$HEALTH" | "$PYTHON" -c 'import sys,json; d=json.load(sys.stdin); assert d.get("ok") is True and d.get("model_id"), d; assert d.get("execution_mode") in (None,"threads","microvm") or True; print("model_id=", d["model_id"])'
@@ -148,4 +148,4 @@ echo "SMOKE OK job_id=$JOB_ID"
 echo "CloudFrontURL=$CFURL"
 echo "HttpApiEndpoint=$API"
 echo "pptx=$PPTX"
-echo "Notes: A6 visual Live Run — manual/UI; A10 Organizations member-mgmt — unit tests; A11 Nova tool-calling — DECK_PREFER_FALLBACK=1 / fenced (skipped live 5-run)."
+echo "Notes: A6 visual Live Run — manual/UI; A10 Organizations member-mgmt — unit tests; A11 gateway authoring — fenced path, deterministic fallback on failure."

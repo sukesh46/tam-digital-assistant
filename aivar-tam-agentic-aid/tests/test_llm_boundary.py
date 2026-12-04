@@ -16,6 +16,8 @@ FORBIDDEN = (
     re.compile(r"\banthropic\b", re.I),
     re.compile(r"chat/completions"),
     re.compile(r"LLM_GATEWAY_BASE_URL"),
+    re.compile(r"bedrock:(Invoke|Converse)"),
+    re.compile(r"\bnova\b", re.I),
     re.compile(r"AI_GATEWAY_BASE_URL"),
 )
 
@@ -34,8 +36,6 @@ SKIP_FILES = frozenset(
     {
         "config/settings.py",
         "deploy/preflight_checks.py",
-        # Deprecated re-export shims (Phase 6); names still mention litellm.
-        "agent/pipeline/build/model_client.py",
     }
 )
 

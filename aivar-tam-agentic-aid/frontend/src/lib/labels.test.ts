@@ -1,23 +1,28 @@
 import { describe, expect, it } from 'vitest'
-import { accountRunChip, registryStatusChip } from './labels'
+import { pipelineStatusLine } from './labels'
 
-describe('registryStatusChip', () => {
-  it('gives a text label and tone per status', () => {
-    expect(registryStatusChip('verified')).toEqual({ label: 'Verified', tone: 'green' })
-    expect(registryStatusChip('unverified')).toEqual({ label: 'Unverified', tone: 'amber' })
-    expect(registryStatusChip('unreachable')).toEqual({ label: 'Unreachable', tone: 'red' })
-    expect(registryStatusChip(undefined)).toEqual({ label: 'Unknown', tone: 'grey' })
+describe('pipelineStatusLine', () => {
+  it('maps stages to friendly lines without jargon', () => {
+    expect(pipelineStatusLine('collect_cost', [])).toBe('Collecting data')
+    expect(pipelineStatusLine('assume_roles', [])).toBe('Checking access')
+    expect(pipelineStatusLine('normalise', [])).toBe('Preparing your data')
+    expect(pipelineStatusLine('build', [])).toBe('Writing the deck')
+    expect(pipelineStatusLine('publish', [])).toBe('Publishing your file')
   })
-})
 
-describe('accountRunChip', () => {
-  it('maps backend account_status values', () => {
-    expect(accountRunChip('queued').tone).toBe('grey')
-    expect(accountRunChip('running').tone).toBe('blue')
-    expect(accountRunChip('ok')).toEqual({ label: 'Done', tone: 'green' })
-    expect(accountRunChip('partial').tone).toBe('amber')
-    expect(accountRunChip('failed').tone).toBe('red')
-    expect(accountRunChip('timed_out')).toEqual({ label: 'Timed out', tone: 'red' })
-    expect(accountRunChip('???').label).toBe('???')
+  it('falls back to the running step, then a neutral line', () => {
+    expect(
+      pipelineStatusLine(undefined, [
+        { key: 'a', state: 'done' },
+        { key: 'build', state: 'running' },
+      ]),
+    ).toBe('Writing the deck')
+    expect(pipelineStatusLine(undefined, undefined)).toBe('Starting')
+    expect(pipelineStatusLine('something_new', [])).toBe('Working')
+  })
+
+  it('moves a lingering collection stage on once every bar is complete', () => {
+    expect(pipelineStatusLine('collect_inv_sec', [], true)).toBe('Preparing your data')
+    expect(pipelineStatusLine('build', [], true)).toBe('Writing the deck')
   })
 })

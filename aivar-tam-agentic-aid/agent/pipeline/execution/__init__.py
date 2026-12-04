@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
+from agent.pipeline.collectors.registry import PAYER_KEYS
 from agent.pipeline.execution.types import Task, TaskResult
 from config.settings import load_settings
 
@@ -16,6 +17,7 @@ def build_tasks(
     org_account_ids: list[str] | None = None,
     external_id_param: str | None = None,
     requested_by: str | None = None,
+    excluded_sources: tuple[str, ...] = (),
 ) -> list[Task]:
     common: dict[str, Any] = {
         "selected_ids": tuple(member_ids),
@@ -35,7 +37,21 @@ def build_tasks(
             )
         )
     for aid in member_ids:
-        tasks.append(Task(kind="collect_account", account_id=aid, label=aid, **common))
+        tasks.append(
+            Task(
+                kind="collect_account",
+                account_id=aid,
+                label=aid,
+                # The payer task already covers cost/commitments/optimization for the
+                # selected members, so members never repeat those billed calls.
+                skip_sources=tuple(
+                    dict.fromkeys(
+                        (*(PAYER_KEYS if management_id else ()), *excluded_sources)
+                    )
+                ),
+                **common,
+            )
+        )
     return tasks
 
 

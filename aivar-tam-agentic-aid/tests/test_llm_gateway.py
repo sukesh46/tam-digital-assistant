@@ -17,13 +17,6 @@ if str(ROOT) not in sys.path:
 
 _ENV_KEYS = (
     "AWS_REGION",
-    "MODEL_ID",
-    "MODEL_REGION",
-    "MODEL_PROVIDER",
-    "LITELLM_BASE_URL",
-    "LITELLM_MODEL",
-    "LITELLM_API_KEY",
-    "LITELLM_SECRET_ARN",
     "LLM_GATEWAY_BASE_URL",
     "LLM_GATEWAY_API_KEY",
     "LLM_GATEWAY_SECRET_ARN",

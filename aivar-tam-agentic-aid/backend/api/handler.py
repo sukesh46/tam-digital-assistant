@@ -124,7 +124,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 "ok": True,
                 "status": "ok",
                 "model_id": settings.display_model_id,
-                "model_provider": settings.MODEL_PROVIDER,
                 "region": settings.AWS_REGION,
                 "execution_mode": settings.EXECUTION_MODE,
                 "max_accounts": settings.MAX_ACCOUNTS_PER_JOB,
@@ -208,7 +207,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 )
                 account_ids = list(validated["member_account_ids"])
             else:
-                from agent.pipeline.reports import normalize_report_type
+                from config.report_catalog import normalize_report_type
 
                 try:
                     report_type = normalize_report_type(body.get("report_type"))

@@ -1,9 +1,14 @@
 ---
 name: sbr-deck-builder
-description: Build a branded Strategic Business Review (SBR) PowerPoint for an AWS customer from pre-collected, normalised data, using python-pptx inside the AgentCore Code Interpreter. Use whenever asked to generate or rebuild an SBR deck (historically misnamed QBR in this repo).
+description: Build a branded Strategic Business Review (SBR) PowerPoint for an AWS customer from pre-collected, normalised data, using python-pptx inside the AgentCore Code Interpreter. Use whenever the requested report type is SBR. For a QBR request use qbr-deck-builder instead.
 ---
 
 # SBR deck builder
+
+An SBR is the strategic, whole-estate review: where spend and risk sit across the
+selected accounts and what to change. It is not the quarter-by-quarter operating
+review (that is the QBR, with its own skill). Build the SBR structure below and do not
+borrow slides from the QBR.
 
 You build an SBR deck by writing SHORT Python snippets that call helper functions.
 You never fetch data, never call AWS, and never invent numbers.

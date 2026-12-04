@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from datetime import date, datetime, timezone
 from typing import Any, Callable
@@ -19,6 +20,7 @@ from agent.pipeline.collectors.cross_account import (
     collect_cross_account,
 )
 from agent.pipeline.collectors.iam_security import collect_security
+from agent.pipeline.collectors.registry import PAYER_KEYS, SOURCE_KEYS
 from agent.pipeline.collectors.inventory import collect_inventory
 from agent.pipeline.collectors.support_cases import collect_support
 from agent.pipeline.collectors.trusted_advisor import collect_trusted_advisor
@@ -92,10 +94,45 @@ def _service_limits(settings) -> dict[str, int]:
     }
 
 
+SourceReporter = Callable[[str, str], None]
+
+
+def _source_reporter(job_id: str, unit_key: str) -> SourceReporter | None:
+    """Best-effort live per-source progress for one unit (an account, or "payer").
+
+    Writes are idempotent (one nested key per source and unit), so a retried source
+    or a second report from the orchestrator never double-counts."""
+    if not job_id:
+        return None
+    try:
+        if not load_settings().JOBS_TABLE:
+            return None
+        progress = Progress(job_id)
+    except Exception:  # noqa: BLE001 — progress must never fail a collect unit
+        return None
+    lock = threading.Lock()
+
+    def report(source: str, status: str) -> None:
+        try:
+            with lock:
+                progress.source_done(source, unit_key, status)
+        except Exception:  # noqa: BLE001
+            log.warning("source progress not recorded source=%s unit=%s", source, unit_key)
+
+    return report
+
+
+def _unit_sources(task: Task) -> tuple[str, ...]:
+    if task.kind == "collect_payer":
+        return tuple(PAYER_KEYS)
+    return tuple(k for k in SOURCE_KEYS if k not in set(task.skip_sources))
+
+
 def _run_sources_concurrent(
     *,
     account_id: str,
     source_fns: dict[str, Callable[[], dict[str, Any]]],
+    on_source: SourceReporter | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Run per-source callables under the scheduler (D13: wall time ≈ max)."""
     settings = load_settings()
@@ -117,6 +154,8 @@ def _run_sources_concurrent(
                 wr_status = "throttled"
             else:
                 wr_status = "error"
+            if on_source is not None and wr_status != "throttled":
+                on_source(item.source, status)
             return WorkResult(
                 task_id=item.task_id,
                 source=item.source,
@@ -173,6 +212,9 @@ def _run_sources_concurrent(
                 "per_account": {},
             }
         out[wr.source] = payload
+        if on_source is not None:
+            # Final word for every source (covers throttled retries and timeouts).
+            on_source(wr.source, str(payload.get("status") or "error"))
     return out
 
 
@@ -187,6 +229,7 @@ def collect_account(
     org_account_ids: tuple[str, ...] | None = None,
     external_id_param: str | None = None,
     requested_by: str | None = None,
+    skip_sources: tuple[str, ...] = (),
 ) -> TaskResult:
     """Per-member (Mode 2) or per-member inventory/security/TA/support (Mode 1)."""
     t0 = time.monotonic()
@@ -271,7 +314,13 @@ def collect_account(
             )
         ),
     }
-    sources = _run_sources_concurrent(account_id=account_id, source_fns=source_fns)
+    for name in skip_sources:
+        source_fns.pop(name, None)
+    sources = _run_sources_concurrent(
+        account_id=account_id,
+        source_fns=source_fns,
+        on_source=_source_reporter(job_id, account_id),
+    )
     # Zero-extra-call ARN harvest from inventory → fold into cross_account.
     inv = sources.get("inventory") or {}
     xa = sources.get("cross_account") or {}
@@ -357,7 +406,11 @@ def collect_payer(
         ),
         "optimization": lambda: _to_dict(collect_optimization(client_factory=coh)),
     }
-    sources = _run_sources_concurrent(account_id=management_id, source_fns=source_fns)
+    sources = _run_sources_concurrent(
+        account_id=management_id,
+        source_fns=source_fns,
+        on_source=_source_reporter(job_id, "payer"),
+    )
     unit_status = derive_unit_status(sources)
     envelope = {
         "kind": "collect_payer",
@@ -428,9 +481,18 @@ def run_task_unit(
                 org_account_ids=task.org_account_ids,
                 external_id_param=task.external_id_param,
                 requested_by=task.requested_by,
+                skip_sources=task.skip_sources,
             )
     except Exception as exc:  # noqa: BLE001
         log.exception("collect unit failed kind=%s account=%s", task.kind, task.account_id)
+        # The unit died before its sources ran (e.g. role could not be assumed):
+        # mark each of its sources errored so no progress bar waits forever.
+        report = _source_reporter(
+            job_id, "payer" if task.kind == "collect_payer" else task.account_id
+        )
+        if report is not None:
+            for source in _unit_sources(task):
+                report(source, "error")
         result = TaskResult(
             task_id=f"{task.kind}:{task.account_id}",
             kind=task.kind,

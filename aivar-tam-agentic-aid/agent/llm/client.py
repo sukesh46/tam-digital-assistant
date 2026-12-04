@@ -1,4 +1,4 @@
-"""OpenAI-compatible /chat/completions over HTTPS (+ optional Bedrock fallback)."""
+"""OpenAI-compatible /chat/completions over HTTPS to the AI gateway (the only LLM path)."""
 
 from __future__ import annotations
 
@@ -201,31 +201,6 @@ def chat_completions(
     raise last_err
 
 
-def _bedrock_fenced(
-    *,
-    settings: Settings,
-    system: str,
-    user: str,
-    profile: str | None,
-) -> str:
-    """Deprecated snippet-path fallback when MODEL_PROVIDER=bedrock."""
-    import boto3
-
-    if profile:
-        session = boto3.Session(profile_name=profile, region_name=settings.MODEL_REGION)
-    else:
-        session = boto3.Session(region_name=settings.MODEL_REGION)
-    client = session.client("bedrock-runtime", region_name=settings.MODEL_REGION)
-    resp = client.converse(
-        modelId=settings.MODEL_ID,
-        system=[{"text": system}],
-        messages=[{"role": "user", "content": [{"text": user}]}],
-        inferenceConfig={"maxTokens": 4096, "temperature": 0.2},
-    )
-    parts = resp["output"]["message"]["content"]
-    return "".join(p.get("text", "") for p in parts if "text" in p)
-
-
 def generate_fenced_python(
     *,
     system: str,
@@ -234,51 +209,17 @@ def generate_fenced_python(
     settings: Settings | None = None,
     job_id: str | None = None,
 ) -> str:
-    """Snippet-path entry: gateway when configured, else legacy providers."""
+    """Snippet-path entry: one gateway call for the authoring model."""
     settings = settings or load_settings()
     cfg = load_llm_config(settings)
-    if settings.MODEL_PROVIDER == "litellm" and (
-        not settings.LITELLM_BASE_URL or "PLACEHOLDER" in settings.LITELLM_BASE_URL
-    ):
-        # Keep the historical error surface for transitional LiteLLM deploys.
-        if not cfg.base_url or "PLACEHOLDER" in cfg.base_url:
-            raise RuntimeError(
-                "LITELLM_BASE_URL is required when MODEL_PROVIDER=litellm"
-            )
-    if settings.MODEL_PROVIDER in {"gateway", "litellm"} and cfg.base_url and (
-        "PLACEHOLDER" not in cfg.base_url
-    ):
-        model = cfg.model_author
-        if model.startswith("PLACEHOLDER"):
-            # Fall back to LITELLM_MODEL / MODEL_ID for transitional deploys.
-            model = settings.LITELLM_MODEL or settings.MODEL_ID
-        return chat_completions(
-            cfg=cfg,
-            model=model,
-            system=system,
-            user=user,
-            temperature=0.2,
-            profile=profile,
-            region=settings.AWS_REGION,
-            job_id=job_id,
-            role=ModelRole.AUTHOR.value,
-        )
-    if settings.MODEL_PROVIDER == "litellm":
-        raise RuntimeError(
-            "LITELLM_BASE_URL is required when MODEL_PROVIDER=litellm"
-        )
-    log.info("model_provider=bedrock model=%s", settings.MODEL_ID)
-    return _bedrock_fenced(
-        settings=settings, system=system, user=user, profile=profile
-    )
-
-
-# Deprecated name kept for secrets shim callers.
-def resolve_litellm_api_key(settings: Settings, *, profile: str | None = None) -> str:
-    cfg = load_llm_config(settings)
-    return resolve_api_key(
-        api_key=cfg.api_key or settings.LITELLM_API_KEY,
-        secret_arn=cfg.secret_arn or settings.LITELLM_SECRET_ARN,
-        region=settings.AWS_REGION,
+    return chat_completions(
+        cfg=cfg,
+        model=cfg.model_author,
+        system=system,
+        user=user,
+        temperature=0.2,
         profile=profile,
+        region=settings.AWS_REGION,
+        job_id=job_id,
+        role=ModelRole.AUTHOR.value,
     )

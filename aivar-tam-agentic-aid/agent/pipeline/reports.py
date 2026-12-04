@@ -6,15 +6,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal
 
-from agent.pipeline.collectors.registry import SOURCE_KEYS
-
-ReportTypeId = Literal["sbr", "qbr"]
+from config.report_catalog import (  # noqa: F401
+    DEFAULT_REPORT_TYPE,
+    VALID_REPORT_TYPES,
+    ReportTypeId,
+    normalize_report_type,
+    sources_for,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILLS = ROOT / "skills"
-
-VALID_REPORT_TYPES: frozenset[str] = frozenset({"sbr", "qbr"})
-DEFAULT_REPORT_TYPE: ReportTypeId = "sbr"
 
 
 @dataclass(frozen=True)
@@ -31,9 +32,9 @@ class ReportType:
     slide_catalogue: tuple[dict[str, Any], ...] = ()
 
 
-# ASSUMPTION: QBR reuses the SBR master template until a dedicated QBR .pptx exists.
+# Decision (owner): one master template serves both QBR and SBR.
 _SBR_TEMPLATE = SKILLS / "sbr-deck-builder" / "assets" / "template.pptx"
-_QBR_TEMPLATE = _SBR_TEMPLATE  # ASSUMPTION: same master (open question for owner)
+_QBR_TEMPLATE = _SBR_TEMPLATE
 
 
 def _sbr_plan(slide_data: dict[str, Any]):
@@ -256,7 +257,7 @@ REPORT_TYPES: dict[str, ReportType] = {
     "sbr": ReportType(
         id="sbr",
         label="Strategic Business Review",
-        collectors=tuple(SOURCE_KEYS),
+        collectors=sources_for("sbr"),
         template_path=_SBR_TEMPLATE,
         skill_dir=SKILLS / "sbr-deck-builder",
         shared_dir=SKILLS / "_shared",
@@ -266,7 +267,7 @@ REPORT_TYPES: dict[str, ReportType] = {
     "qbr": ReportType(
         id="qbr",
         label="Quarterly Business Review",
-        collectors=tuple(SOURCE_KEYS),
+        collectors=sources_for("qbr"),
         template_path=_QBR_TEMPLATE,
         skill_dir=SKILLS / "qbr-deck-builder",
         shared_dir=SKILLS / "_shared",
@@ -274,16 +275,6 @@ REPORT_TYPES: dict[str, ReportType] = {
         plan_builder_name="qbr",
     ),
 }
-
-
-def normalize_report_type(value: str | None) -> ReportTypeId:
-    """Default sbr. Reject unknown values (caller maps to invalid_report_type)."""
-    if value is None or str(value).strip() == "":
-        return DEFAULT_REPORT_TYPE
-    raw = str(value).strip().lower()
-    if raw not in VALID_REPORT_TYPES:
-        raise ValueError(raw)
-    return raw  # type: ignore[return-value]
 
 
 def get_report(report_type: str | None) -> ReportType:

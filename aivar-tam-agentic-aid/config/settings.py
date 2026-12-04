@@ -28,13 +28,6 @@ def _positive_int(name: str, raw: str, *, minimum: int = 1) -> int:
 @dataclass(frozen=True)
 class Settings:
     AWS_REGION: str
-    MODEL_ID: str
-    MODEL_REGION: str
-    MODEL_PROVIDER: str
-    LITELLM_BASE_URL: str
-    LITELLM_MODEL: str
-    LITELLM_API_KEY: str
-    LITELLM_SECRET_ARN: str
     SKILL_MODE: str
     CODE_PROTOCOL: str
     EXECUTION_MODE: str
@@ -88,17 +81,16 @@ class Settings:
     LLM_TIMEOUT_SECONDS: int
     LLM_MAX_ATTEMPTS: int
     LLM_DIGEST_MAX_CHARS: int
+    # Wall-clock budget for model-authored sections; after it the rest use the
+    # deterministic fallback so a slow or failing gateway can never stall a job.
+    LLM_BUILD_BUDGET_SECONDS: int
     LLM_PROMPT_VERSION: str
     DECK_AUTHORING_MODE: str  # spec | snippets
 
     @property
     def display_model_id(self) -> str:
-        """Model id shown in health / UI — LiteLLM model when that provider is active."""
-        if self.MODEL_PROVIDER == "litellm" and self.LITELLM_MODEL:
-            return self.LITELLM_MODEL
-        if self.LLM_MODEL_AUTHOR and not self.LLM_MODEL_AUTHOR.startswith("PLACEHOLDER"):
-            return self.LLM_MODEL_AUTHOR
-        return self.MODEL_ID
+        """Gateway model alias reported by /health (the authoring model)."""
+        return self.LLM_MODEL_AUTHOR
 
 
 def load_settings() -> Settings:
@@ -116,11 +108,6 @@ def load_settings() -> Settings:
         "EXECUTION_MODE",
         os.getenv("EXECUTION_MODE", "threads"),
         frozenset({"threads", "microvm"}),
-    )
-    model_provider = _require_one_of(
-        "MODEL_PROVIDER",
-        os.getenv("MODEL_PROVIDER", "bedrock"),
-        frozenset({"bedrock", "litellm", "gateway"}),
     )
     authoring_mode = _require_one_of(
         "DECK_AUTHORING_MODE",
@@ -144,18 +131,6 @@ def load_settings() -> Settings:
     )
     return Settings(
         AWS_REGION=os.getenv("AWS_REGION", "ap-south-1"),
-        # VERIFY (live, 2026-11): bare amazon.nova-micro-v1:0 rejects on-demand
-        # in ap-south-1. Default to the APAC inference profile; override via MODEL_ID.
-        # Member us-east-1 + LiteLLM deploy sets MODEL_PROVIDER=litellm and
-        # MODEL_ID/LITELLM_MODEL to the Sonnet 5.5 profile/alias.
-        MODEL_ID=os.getenv("MODEL_ID", "apac.amazon.nova-micro-v1:0"),
-        MODEL_REGION=os.getenv("MODEL_REGION", "ap-south-1"),
-        MODEL_PROVIDER=model_provider,
-        LITELLM_BASE_URL=os.getenv("LITELLM_BASE_URL", "").rstrip("/"),
-        LITELLM_MODEL=os.getenv("LITELLM_MODEL", ""),
-        # Local/dev only. Prefer LITELLM_SECRET_ARN in deployed runtimes.
-        LITELLM_API_KEY=os.getenv("LITELLM_API_KEY", ""),
-        LITELLM_SECRET_ARN=os.getenv("LITELLM_SECRET_ARN", ""),
         SKILL_MODE=skill_mode,
         CODE_PROTOCOL=code_protocol,
         EXECUTION_MODE=execution_mode,
@@ -251,16 +226,15 @@ def load_settings() -> Settings:
         COH_REGION=os.getenv("COH_REGION", "us-east-1"),
         SUPPORT_REGION=os.getenv("SUPPORT_REGION", "us-east-1"),
         TRUSTED_ADVISOR_REGION=os.getenv("TRUSTED_ADVISOR_REGION", "us-east-1"),
-        # "1" = prefer deterministic fallback snippets (useful while Nova Micro
-        # tool-calling is unreliable). Override to "0" for the model path.
+        # "1" = prefer deterministic fallback snippets (no gateway calls).
+        # Set to "0" to author slides through the AI gateway.
         DECK_PREFER_FALLBACK=os.getenv("DECK_PREFER_FALLBACK", "1"),
         # TODO(input-needed): replace placeholders when gateway URL/key are supplied.
         AI_GATEWAY_BASE_URL=llm_base,
         AI_GATEWAY_API_KEY=llm_key,
         LLM_GATEWAY_BASE_URL=llm_base,
         LLM_GATEWAY_API_KEY=llm_key,
-        LLM_GATEWAY_SECRET_ARN=os.getenv("LLM_GATEWAY_SECRET_ARN")
-        or os.getenv("LITELLM_SECRET_ARN", ""),
+        LLM_GATEWAY_SECRET_ARN=os.getenv("LLM_GATEWAY_SECRET_ARN", ""),
         # TODO(input-needed): real Sonnet 5.5 / Haiku 5.5 gateway aliases.
         LLM_MODEL_AUTHOR=os.getenv(
             "LLM_MODEL_AUTHOR", "PLACEHOLDER_SONNET_5_5"
@@ -269,10 +243,13 @@ def load_settings() -> Settings:
             "LLM_MODEL_LIGHT", "PLACEHOLDER_HAIKU_5_5"
         ),
         LLM_TIMEOUT_SECONDS=_positive_int(
-            "LLM_TIMEOUT_SECONDS", os.getenv("LLM_TIMEOUT_SECONDS", "120")
+            "LLM_TIMEOUT_SECONDS", os.getenv("LLM_TIMEOUT_SECONDS", "60")
         ),
         LLM_MAX_ATTEMPTS=_positive_int(
-            "LLM_MAX_ATTEMPTS", os.getenv("LLM_MAX_ATTEMPTS", "4")
+            "LLM_MAX_ATTEMPTS", os.getenv("LLM_MAX_ATTEMPTS", "3")
+        ),
+        LLM_BUILD_BUDGET_SECONDS=_positive_int(
+            "LLM_BUILD_BUDGET_SECONDS", os.getenv("LLM_BUILD_BUDGET_SECONDS", "300")
         ),
         LLM_DIGEST_MAX_CHARS=_positive_int(
             "LLM_DIGEST_MAX_CHARS",

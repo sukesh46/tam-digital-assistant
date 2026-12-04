@@ -5,6 +5,11 @@ description: Build a branded Quarterly Business Review (QBR) PowerPoint for an A
 
 # QBR deck builder
 
+A QBR is the quarterly operating review: the period's cost, operational posture,
+security, and support findings for the selected accounts, each with a next step for the
+TAM and the customer. It is not the strategic whole-estate review (that is the SBR, with
+its own skill). Build the QBR structure below and do not borrow slides from the SBR.
+
 You build a QBR deck by writing SHORT Python snippets that call helper functions.
 You never fetch data, never call AWS, and never invent numbers.
 
@@ -14,7 +19,7 @@ You never fetch data, never call AWS, and never invent numbers.
   plus `facts` and `profile`. Read `../_shared/references/data-contract.md`.
 - A slide plan for the section with the FORM (chart, table, KPI or text).
 - `template.pptx` and `build_helpers.py`, already uploaded next to your code.
-  # ASSUMPTION: template is the SBR master until a dedicated QBR .pptx exists.
+  (The same master template is used for both QBR and SBR.)
 - The customer name and review period, given in the task.
 
 ## How to work (follow in order)
@@ -26,6 +31,10 @@ You never fetch data, never call AWS, and never invent numbers.
      `../_shared/references/insufficient-data.md`. Never invent values.
 4. Insight bullets: every number from a fact's `text` only. See
    `../_shared/references/facts-and-insights.md`.
+   Recommendations (slide 30): each bullet is one action plus the fact it rests on,
+   copied from that fact's `text`. Name the service, account or check. Never state a
+   saving, date, or count that is not in a fact, and write nothing for a section whose
+   status is not `ok`.
 5. Source footer and speaker notes on every data slide.
 6. `prune_empty_placeholders()` then `print(check_deck())`.
 7. Finish with `save_deck("qbr.pptx")`.

@@ -54,13 +54,11 @@ def _first_real(*values: str) -> str:
 
 def load_llm_config(settings: Settings | None = None) -> LlmConfig:
     s = settings or load_settings()
-    # Prefer LLM_*; accept LITELLM_* / MODEL_* as deprecated aliases for one release.
-    # Skip PLACEHOLDER stubs so a real LITELLM_BASE_URL wins over the default gateway URL.
-    base = _first_real(s.LLM_GATEWAY_BASE_URL, s.AI_GATEWAY_BASE_URL, s.LITELLM_BASE_URL)
-    secret = _first_real(s.LLM_GATEWAY_SECRET_ARN, s.LITELLM_SECRET_ARN)
-    key = _first_real(s.LLM_GATEWAY_API_KEY, s.AI_GATEWAY_API_KEY, s.LITELLM_API_KEY)
-    author = _first_real(s.LLM_MODEL_AUTHOR, s.LITELLM_MODEL) or s.LLM_MODEL_AUTHOR
-    light = _first_real(s.LLM_MODEL_LIGHT, s.LLM_MODEL_AUTHOR, s.LITELLM_MODEL) or (
+    base = _first_real(s.LLM_GATEWAY_BASE_URL, s.AI_GATEWAY_BASE_URL)
+    secret = _first_real(s.LLM_GATEWAY_SECRET_ARN)
+    key = _first_real(s.LLM_GATEWAY_API_KEY, s.AI_GATEWAY_API_KEY)
+    author = _first_real(s.LLM_MODEL_AUTHOR) or s.LLM_MODEL_AUTHOR
+    light = _first_real(s.LLM_MODEL_LIGHT, s.LLM_MODEL_AUTHOR) or (
         s.LLM_MODEL_LIGHT or s.LLM_MODEL_AUTHOR
     )
     mode = s.DECK_AUTHORING_MODE

@@ -19,6 +19,9 @@ export type StepState = 'pending' | 'running' | 'done' | 'warn' | 'failed'
 
 export type SourceStatus = 'ok' | 'insufficient' | 'denied' | 'error' | 'partial'
 
+/** Outcome of one unit (e.g. one member account) of one source. */
+export type UnitStatus = 'ok' | 'partial' | 'insufficient' | 'denied' | 'error'
+
 export type ReportType = 'sbr' | 'qbr'
 
 export type AccountRunStatus =
@@ -108,6 +111,12 @@ export interface Job {
   accounts_total?: number | string
   /** Per-account state keyed by account id. */
   account_status?: Record<string, AccountRunStatus | string>
+  /** Units each source needs (member accounts, or 1 for payer-scoped sources). */
+  source_totals?: Record<string, number>
+  /** Sources this report does not collect (no bar is shown for them). */
+  sources_excluded?: string[]
+  /** Finished units per source, keyed by unit (e.g. account id) with their outcome. */
+  source_progress?: Record<string, Record<string, UnitStatus | string>>
 }
 
 export interface CreateJobBody {

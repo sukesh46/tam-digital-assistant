@@ -57,7 +57,11 @@ def test_registry_route_and_env() -> None:
     assert "GET /api/registry" in routes
     env = doc["Resources"]["ApiFunction"]["Properties"]["Environment"]["Variables"]
     assert "REGISTRY_TABLE" in env
-    assert env.get("CROSS_ACCOUNT_MODE") == "off"
+    assert env.get("CROSS_ACCOUNT_MODE") == {"Fn": "Ref", "Value": "CrossAccountMode"}
+    doc_params = doc["Parameters"]
+    assert doc_params["CrossAccountMode"]["Default"] == "off"
+    assert doc_params["CrossAccountMode"]["AllowedValues"] == ["off", "external_id"]
+    assert doc_params["ReadonlyRoleName"]["Default"] == "AivarTAM-ReadOnly-Review"
     assert "RegistryTableName" in doc["Outputs"]
 
 

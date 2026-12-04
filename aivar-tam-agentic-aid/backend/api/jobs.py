@@ -8,6 +8,7 @@ from typing import Any
 
 import boto3
 
+from config.report_catalog import excluded_sources_for, source_totals_for
 from config.settings import load_settings
 
 
@@ -53,6 +54,17 @@ def create_job(
         "expires_at": expires,
         "steps": [],
         "sources": {},
+        "sources_excluded": list(excluded_sources_for(report_type)),
+        # Known up front so the UI shows exactly the bars this review will fill.
+        "source_totals": source_totals_for(
+            report_type, member_count=len(account_ids), has_management=bool(management_id)
+        ),
+        "source_progress": {
+            k: {}
+            for k in source_totals_for(
+                report_type, member_count=len(account_ids), has_management=bool(management_id)
+            )
+        },
         "events": [],
         "result": {},
         "error": "",

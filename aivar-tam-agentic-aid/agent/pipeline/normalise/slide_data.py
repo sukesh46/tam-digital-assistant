@@ -15,6 +15,7 @@ def build_slide_data_v2(
     account_ids: list[str],
     period_start: str,
     period_end: str,
+    sources: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Full normalise path used by the orchestrator.
 
@@ -27,6 +28,7 @@ def build_slide_data_v2(
         account_ids=account_ids,
         period_start=period_start,
         period_end=period_end,
+        **({} if sources is None else {"sources": tuple(sources)}),
     )
     # Preserve tables alongside validated slide_data for callers/tests.
     slide["_canonical"] = tables

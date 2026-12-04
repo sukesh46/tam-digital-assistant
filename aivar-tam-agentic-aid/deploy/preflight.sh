@@ -37,9 +37,6 @@ EXTRA_ARGS=()
 if [[ "${SKIP_INTERPRETER:-0}" == "1" ]]; then
   EXTRA_ARGS+=(--skip-interpreter)
 fi
-if [[ "${SKIP_BEDROCK:-0}" == "1" ]]; then
-  EXTRA_ARGS+=(--skip-bedrock)
-fi
 
 echo "==> preflight_checks"
 "$PYTHON" "$ROOT/deploy/preflight_checks.py" \

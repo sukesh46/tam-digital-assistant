@@ -34,8 +34,15 @@ function renderPage(client = newClient()) {
 const newClient = () =>
   new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
 
-const select = (name: string) =>
-  userEvent.click(screen.getByRole('checkbox', { name: `Select ${name}` }))
+const picker = () => screen.getByRole('combobox', { name: 'Search accounts' })
+const openPicker = () => userEvent.click(picker())
+const option = (name: RegExp | string) => screen.getByRole('option', { name })
+const pick = async (name: RegExp | string) => {
+  if (!screen.queryByRole('listbox')) await openPicker()
+  await userEvent.click(option(name))
+}
+const optionNames = () =>
+  screen.getAllByRole('option').map((o) => o.getAttribute('aria-label') || o.textContent)
 
 beforeEach(() => {
   // jsdom has no layout; give the virtualiser a viewport and row heights.
@@ -58,58 +65,151 @@ afterEach(() => {
 })
 
 async function loaded() {
-  await screen.findByText('Acme Corp')
+  await screen.findByRole('combobox', { name: 'Search accounts' })
+  await waitFor(() => expect(getHealth).toHaveBeenCalled())
+  await act(async () => {})
 }
 
-describe('New Review', () => {
-  it('updates the account and organisation counts when selecting', async () => {
+describe('account picker', () => {
+  it('opens a listbox with customers as headers and only recognised accounts', async () => {
     renderPage()
     await loaded()
-    expect(screen.getByText('0 accounts · 0 organisations')).toBeInTheDocument()
-    await select('prod-api')
-    expect(screen.getByText('1 account · 1 organisation')).toBeInTheDocument()
-    await select('beta-core')
-    expect(screen.getByText('2 accounts · 2 organisations')).toBeInTheDocument()
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    await openPicker()
+    expect(picker()).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    expect(option(/^Acme Corp, 2 accounts/)).toBeInTheDocument()
+    expect(option(/^Beta Ltd, 2 accounts/)).toBeInTheDocument()
+    expect(option(/prod-api/)).toBeInTheDocument()
+    // dev-api is unverified: hidden, not greyed out.
+    expect(screen.queryByRole('option', { name: /dev-api/ })).not.toBeInTheDocument()
   })
 
-  it('announces counts politely', async () => {
+  it('selects with a click, shows removable chips and keeps the sheet open', async () => {
     renderPage()
     await loaded()
-    expect(screen.getByText('0 accounts · 0 organisations')).toHaveAttribute(
-      'aria-live',
-      'polite',
-    )
+    await pick(/prod-api/)
+    expect(option(/prod-api/)).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    const chips = screen.getByRole('list', { name: 'Selected accounts' })
+    expect(within(chips).getByText('prod-api')).toBeInTheDocument()
+    expect(screen.getByText('1 account selected')).toHaveAttribute('aria-live', 'polite')
+    await userEvent.click(screen.getByRole('button', { name: 'Remove prod-api' }))
+    expect(screen.queryByRole('list', { name: 'Selected accounts' })).not.toBeInTheDocument()
+    expect(screen.getByText('0 accounts selected')).toBeInTheDocument()
   })
 
-  it('renders selected rows with the navy class', async () => {
+  it('searches account id, name, customer and environment instantly', async () => {
     renderPage()
     await loaded()
-    await select('prod-api')
-    const row = screen.getByRole('checkbox', { name: 'Select prod-api' }).closest<HTMLElement>('[data-account-row]')!
-    expect(row).toHaveClass('bg-navy-900')
-    expect(row).toHaveClass('text-white')
-    const other = screen.getByRole('checkbox', { name: 'Select dev-api' }).closest<HTMLElement>('[data-account-row]')!
-    expect(other).not.toHaveClass('bg-navy-900')
+    await openPicker()
+    await userEvent.type(picker(), 'beta')
+    expect(optionNames()).toEqual([
+      'Beta Ltd, 2 accounts',
+      expect.stringContaining('beta-core'),
+      expect.stringContaining('beta-data'),
+    ])
+    await userEvent.clear(picker())
+    await userEvent.type(picker(), '666677778888')
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    expect(option(/stg-api/)).toBeInTheDocument()
+    await userEvent.clear(picker())
+    await userEvent.type(picker(), 'acme staging')
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    expect(option(/stg-api/)).toBeInTheDocument()
+    await userEvent.clear(picker())
+    await userEvent.type(picker(), 'zzz')
+    expect(screen.getByText('No matching accounts')).toBeInTheDocument()
   })
 
-  it('shows account status as a labelled chip', async () => {
+  it('pins the management account first with a glyph, not a tag', async () => {
+    const reg = registryFixture()
+    reg.organisations[0]!.management_id = '666677778888' // stg-api
+    vi.mocked(getRegistry).mockResolvedValue({ ...reg, _etag: '"3"' })
     renderPage()
     await loaded()
-    const row = screen.getByRole('checkbox', { name: 'Select dev-api' }).closest<HTMLElement>('[data-account-row]')!
-    expect(within(row).getByText('Unverified')).toBeInTheDocument()
+    await openPicker()
+    const names = optionNames()
+    expect(names[1]).toContain('stg-api')
+    expect(names[1]).toContain('Management account')
+    expect(names[2]).toContain('prod-api')
+    expect(screen.queryByText(/^management$/i)).not.toBeInTheDocument()
   })
 
-  it('SBR|QBR toggle changes the POST payload report_type and exposes aria-pressed', async () => {
+  it('surfaces recent accounts and their customer first', async () => {
+    localStorage.setItem('aivar-tam-recent-accounts', JSON.stringify(['888899990000']))
     renderPage()
     await loaded()
-    const sbr = screen.getByRole('button', { name: 'SBR' })
-    const qbr = screen.getByRole('button', { name: 'QBR' })
-    expect(sbr).toHaveAttribute('aria-pressed', 'true')
-    expect(qbr).toHaveAttribute('aria-pressed', 'false')
+    await openPicker()
+    const names = optionNames()
+    expect(names[0]).toMatch(/^Beta Ltd/)
+    expect(names[1]).toContain('beta-data')
+    expect(names[2]).toContain('beta-core')
+  })
+
+  it('supports keyboard use: type, arrows, Enter, Escape', async () => {
+    renderPage()
+    await loaded()
+    await userEvent.click(picker())
+    await userEvent.keyboard('beta')
+    // First row is the customer header; move to beta-core and select it.
+    expect(picker()).toHaveAttribute('aria-activedescendant', option(/^Beta Ltd/).id)
+    await userEvent.keyboard('{ArrowDown}')
+    expect(picker()).toHaveAttribute('aria-activedescendant', option(/beta-core/).id)
+    await userEvent.keyboard('{Enter}')
+    expect(useDraft.getState().accountIds).toEqual(['777788889999'])
+    await userEvent.keyboard('{ArrowDown}{Enter}')
+    expect(useDraft.getState().accountIds).toEqual(['777788889999', '888899990000'])
+    await userEvent.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}')
+    expect(picker()).toHaveAttribute('aria-activedescendant', option(/^Beta Ltd/).id)
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    expect(picker()).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('selects all in a customer and clears them again', async () => {
+    renderPage()
+    await loaded()
+    await openPicker()
+    await userEvent.click(screen.getByRole('button', { name: 'Select all in Acme Corp' }))
+    expect(useDraft.getState().accountIds).toEqual([ACME_PROD, '666677778888'])
+    await userEvent.click(screen.getByRole('button', { name: 'Clear Acme Corp' }))
+    expect(useDraft.getState().accountIds).toEqual([])
+  })
+
+  it('collapses a customer section from its header', async () => {
+    renderPage()
+    await loaded()
+    await openPicker()
+    await userEvent.click(option(/^Acme Corp/))
+    expect(screen.queryByRole('option', { name: /prod-api/ })).not.toBeInTheDocument()
+    expect(option(/^Acme Corp.*collapsed/)).toBeInTheDocument()
+    await userEvent.click(option(/^Acme Corp/))
+    expect(option(/prod-api/)).toBeInTheDocument()
+  })
+
+  it('windows the rows of a very large registry', async () => {
+    vi.mocked(getRegistry).mockResolvedValue({ ...bigOrg(250), _etag: '"1"' })
+    renderPage()
+    await loaded()
+    await openPicker()
+    const options = screen.getAllByRole('option')
+    expect(options.length).toBeGreaterThan(1)
+    expect(options.length).toBeLessThan(100)
+  })
+})
+
+describe('New review', () => {
+  it('reads the report type as a segmented control and posts it', async () => {
+    renderPage()
+    await loaded()
+    const qbr = screen.getByRole('radio', { name: 'QBR' })
+    const sbr = screen.getByRole('radio', { name: 'SBR' })
+    expect(sbr).toBeChecked()
     await userEvent.click(qbr)
-    expect(qbr).toHaveAttribute('aria-pressed', 'true')
-    await select('prod-api')
-    await userEvent.click(screen.getByRole('button', { name: 'Generate QBR' }))
+    expect(qbr).toBeChecked()
+    await pick(/prod-api/)
+    await userEvent.click(screen.getByRole('button', { name: 'Start review' }))
     await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1))
     expect(vi.mocked(createJob).mock.calls[0]![0]).toMatchObject({
       report_type: 'qbr',
@@ -117,43 +217,84 @@ describe('New Review', () => {
       member_account_ids: [ACME_PROD],
     })
     expect(vi.mocked(createJob).mock.calls[0]![0].requested_by).toBeUndefined()
+    expect(JSON.parse(localStorage.getItem('aivar-tam-recent-accounts')!)).toEqual([ACME_PROD])
   })
 
-  it('shows the cross-organisation banner when the selection spans organisations', async () => {
+  it('notes when the selection spans customers', async () => {
     renderPage()
     await loaded()
-    await select('prod-api')
-    expect(screen.queryByText(/spans organisations/i)).not.toBeInTheDocument()
-    await select('beta-core')
-    expect(screen.getByText(/spans organisations/i)).toBeInTheDocument()
+    await pick(/prod-api/)
+    expect(screen.queryByText(/spans customers/i)).not.toBeInTheDocument()
+    await pick(/beta-core/)
+    expect(screen.getByText(/spans customers/i)).toBeInTheDocument()
   })
 
-  it('disables Generate over the limit and explains why', async () => {
+  it('offers the management switch only for one customer with a verified management account', async () => {
+    renderPage()
+    await loaded()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    await pick(/prod-api/)
+    const sw = screen.getByRole('switch', { name: /management account/i })
+    expect(sw).not.toBeChecked()
+    await userEvent.click(sw)
+    await userEvent.click(screen.getByRole('button', { name: 'Start review' }))
+    await waitFor(() => expect(createJob).toHaveBeenCalled())
+    expect(vi.mocked(createJob).mock.calls[0]![0]).toMatchObject({
+      use_management: true,
+      management_id: '111122223333',
+    })
+    await pick(/beta-core/)
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+  })
+
+  it('disables Start over the limit and explains why', async () => {
     vi.mocked(getHealth).mockResolvedValue({
       ok: true,
       model_id: 'm',
       region: 'r',
       max_accounts: 2,
     })
-    useDraft.setState({ accountIds: [ACME_PROD, '555566667777', '666677778888'] })
+    useDraft.setState({ accountIds: [ACME_PROD, '666677778888', '777788889999'] })
     renderPage()
     await loaded()
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /Generate/ })).toBeDisabled(),
+      expect(screen.getByRole('button', { name: 'Start review' })).toBeDisabled(),
     )
     const reason = await screen.findByText(/above the limit of 2 accounts/i)
-    expect(screen.getByRole('button', { name: /Generate/ })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Start review' })).toHaveAttribute(
       'aria-describedby',
       reason.id,
     )
   })
 
-  it('shows the live result count while searching', async () => {
+  it('stops adding at the limit and says so', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ok: true,
+      model_id: 'm',
+      region: 'r',
+      max_accounts: 1,
+    })
     renderPage()
     await loaded()
-    expect(screen.getByText('5 results')).toBeInTheDocument()
-    await userEvent.type(screen.getByRole('searchbox', { name: /search accounts/i }), 'beta')
-    expect(await screen.findByText('2 results for “beta”')).toBeInTheDocument()
+    await pick(/prod-api/)
+    await userEvent.click(option(/stg-api/))
+    expect(useDraft.getState().accountIds).toEqual([ACME_PROD])
+    expect(screen.getByText(/up to 1 account/i)).toBeInTheDocument()
+  })
+
+  it('caps Select all at the limit and tells the user', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ok: true,
+      model_id: 'm',
+      region: 'r',
+      max_accounts: 1,
+    })
+    renderPage()
+    await loaded()
+    await openPicker()
+    await userEvent.click(screen.getByRole('button', { name: 'Select all in Acme Corp' }))
+    expect(useDraft.getState().accountIds).toHaveLength(1)
+    expect(screen.getByText(/only 1 of 2 accounts were added/i)).toBeInTheDocument()
   })
 
   it('follows the selection for the customer name without overwriting edits', async () => {
@@ -161,39 +302,30 @@ describe('New Review', () => {
     await loaded()
     const name = screen.getByLabelText(/customer name/i)
     expect(name).toHaveValue('')
-    await select('prod-api')
+    await pick(/prod-api/)
     expect(name).toHaveValue('Acme Corp')
-    await select('beta-core')
+    await pick(/beta-core/)
     expect(name).toHaveValue('Selected customers')
     await userEvent.clear(name)
     await userEvent.type(name, 'My Customer')
-    await select('beta-data')
+    await pick(/beta-data/)
     expect(name).toHaveValue('My Customer')
   })
 
-  it('disables Generate for a cleared period month with a reason', async () => {
+  it('disables Start for a cleared period month with a reason', async () => {
     renderPage()
     await loaded()
-    await select('prod-api')
-    await userEvent.clear(screen.getByLabelText(/period start/i))
-    expect(screen.getByRole('button', { name: /Generate/ })).toBeDisabled()
+    await pick(/prod-api/)
+    await userEvent.clear(screen.getByLabelText('From'))
+    expect(screen.getByRole('button', { name: 'Start review' })).toBeDisabled()
     expect(screen.getByText(/valid review period/i)).toBeInTheDocument()
   })
 
-  it('caps Select all and tells the user', async () => {
-    vi.mocked(getHealth).mockResolvedValue({
-      ok: true,
-      model_id: 'm',
-      region: 'r',
-      max_accounts: 2,
-    })
+  it('has no helper copy or model footer', async () => {
     renderPage()
     await loaded()
-    await waitFor(() => expect(screen.getByText(/max 2 accounts/i)).toBeInTheDocument())
-    const acme = screen.getByRole('heading', { name: 'Acme Corp' }).closest<HTMLElement>('section')!
-    await userEvent.click(within(acme).getByRole('button', { name: 'Select all' }))
-    expect(screen.getByText('2 accounts · 1 organisation')).toBeInTheDocument()
-    expect(screen.getByText(/only 2 of 3 accounts were added; the limit is 2 accounts/i)).toBeInTheDocument()
+    expect(screen.queryByText(/^Model /)).not.toBeInTheDocument()
+    expect(screen.queryByText(/tick the/i)).not.toBeInTheDocument()
   })
 
   describe('management_is_member', () => {
@@ -207,13 +339,13 @@ describe('New Review', () => {
       )
       renderPage()
       await loaded()
-      await select('prod-api')
-      await userEvent.click(screen.getByRole('button', { name: 'Generate SBR' }))
+      await pick(/prod-api/)
+      await userEvent.click(screen.getByRole('button', { name: 'Start review' }))
       expect(await screen.findByText(/is a member account/i)).toHaveTextContent(
         `Account ${ACME_PROD} is a member account. Its management account is 111122223333.`,
       )
       const fix = screen.getByRole('button', { name: 'Use 111122223333 instead' })
-      const toggle = screen.getByRole('checkbox', { name: /use management account/i })
+      const toggle = screen.getByRole('switch', { name: /management account/i })
       expect(toggle).not.toBeChecked()
       await userEvent.click(fix)
       expect(toggle).toBeChecked()
@@ -230,8 +362,8 @@ describe('New Review', () => {
       )
       renderPage()
       await loaded()
-      await select('prod-api')
-      await userEvent.click(screen.getByRole('button', { name: 'Generate SBR' }))
+      await pick(/prod-api/)
+      await userEvent.click(screen.getByRole('button', { name: 'Start review' }))
       expect(await screen.findByText(/is a member account/i)).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: /instead/ })).not.toBeInTheDocument()
     })
@@ -258,14 +390,15 @@ describe('New Review', () => {
       vi.mocked(getRegistry).mockResolvedValueOnce({ _notModified: true })
       await act(() => client.refetchQueries({ queryKey: ['registry'] }))
       expect(vi.mocked(getRegistry).mock.calls.at(-1)![1]).toBe('"3"')
-      expect(screen.getByText('Acme Corp')).toBeInTheDocument()
-      expect(screen.getByText('Beta Ltd')).toBeInTheDocument()
+      await openPicker()
+      expect(option(/^Acme Corp/)).toBeInTheDocument()
+      expect(option(/^Beta Ltd/)).toBeInTheDocument()
     })
 
     it('prunes the selection and toasts when the registry becomes empty', async () => {
       const { client } = renderPage()
       await loaded()
-      await select('prod-api')
+      await pick(/prod-api/)
       vi.mocked(getRegistry).mockResolvedValueOnce({
         version: 4,
         organisations: [],
@@ -279,59 +412,12 @@ describe('New Review', () => {
       await userEvent.click(screen.getByRole('button', { name: /dismiss/i }))
       expect(screen.queryByText(/was removed from the registry/i)).not.toBeInTheDocument()
     })
-  })
 
-  describe('New pill', () => {
-    it('marks accounts added since the last visit', async () => {
-      localStorage.setItem(
-        'aivar-tam-registry-seen',
-        JSON.stringify({
-          version: 2,
-          ids: ['444455556666', '666677778888', '777788889999', '888899990000'],
-        }),
-      )
+    it('drops a selected account that is no longer recognised', async () => {
+      useDraft.setState({ accountIds: ['555566667777'] }) // dev-api, unverified
       renderPage()
       await loaded()
-      const row = screen.getByRole('checkbox', { name: 'Select dev-api' }).closest<HTMLElement>('[data-account-row]')!
-      expect(within(row).getByText('New')).toBeInTheDocument()
-      const old = screen.getByRole('checkbox', { name: 'Select prod-api' }).closest<HTMLElement>('[data-account-row]')!
-      expect(within(old).queryByText('New')).not.toBeInTheDocument()
-    })
-
-    it('shows no pills on the first visit and records what was seen on leaving', async () => {
-      const { unmount } = renderPage()
-      await loaded()
-      expect(screen.queryByText('New')).not.toBeInTheDocument()
-      unmount()
-      expect(JSON.parse(localStorage.getItem('aivar-tam-registry-seen')!)).toMatchObject({
-        version: 3,
-      })
-    })
-  })
-
-  describe('virtual list', () => {
-    it('renders organisation rows with data-index and survives expand/collapse', async () => {
-      const { container } = renderPage()
-      await loaded()
-      const rows = container.querySelectorAll('[data-index]')
-      expect(rows.length).toBeGreaterThanOrEqual(2)
-      expect([...rows].slice(0, 2).map((r) => r.getAttribute('data-index'))).toEqual(['0', '1'])
-      const acme = screen.getByRole('heading', { name: 'Acme Corp' }).closest<HTMLElement>('section')!
-      const toggle = within(acme).getByRole('button', { name: 'Collapse' })
-      await userEvent.click(toggle)
-      expect(screen.queryByRole('checkbox', { name: 'Select prod-api' })).not.toBeInTheDocument()
-      await userEvent.click(within(acme).getByRole('button', { name: 'Expand' }))
-      expect(screen.getByRole('checkbox', { name: 'Select prod-api' })).toBeInTheDocument()
-    })
-
-    it('windows the account rows of a very large organisation', async () => {
-      vi.mocked(getRegistry).mockResolvedValue({ ...bigOrg(250), _etag: '"1"' })
-      renderPage()
-      await screen.findByText('Big Org')
-      const boxes = screen.getAllByRole('checkbox', { name: /^Select acct-/ })
-      expect(boxes.length).toBeGreaterThan(0)
-      expect(boxes.length).toBeLessThan(250)
-      expect(screen.getByText('250 accounts · 0 selected')).toBeInTheDocument()
+      await waitFor(() => expect(useDraft.getState().accountIds).toEqual([]))
     })
   })
 })

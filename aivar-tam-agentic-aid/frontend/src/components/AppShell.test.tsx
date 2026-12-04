@@ -12,25 +12,25 @@ const renderShell = () =>
   )
 
 describe('AppShell', () => {
-  it('does not auto-save a default requested_by and prompts for a name', () => {
+  it('does not auto-save a default requested_by', () => {
     renderShell()
     expect(localStorage.length).toBe(0)
-    const input = screen.getByLabelText('Requested by')
-    expect(input).toHaveValue('')
-    expect(screen.getByText(/set your name/i)).toBeInTheDocument()
+    expect(screen.getByLabelText('Requested by')).toHaveValue('')
   })
 
   it('stores a sanitised name once the user types one', async () => {
     renderShell()
     await userEvent.type(screen.getByLabelText('Requested by'), 'Ada Lovelace')
     expect(localStorage.getItem('aivar-tam-requested-by')).toBe('Ada Lovelace')
-    expect(screen.queryByText(/set your name/i)).not.toBeInTheDocument()
   })
 
-  it('shows an icon beside every navigation label', () => {
-    const { container } = renderShell()
-    const links = container.querySelectorAll('nav a')
-    expect(links).toHaveLength(3)
-    links.forEach((a) => expect(a.querySelector('svg')).not.toBeNull())
+  it('has the product name and a way back to past reviews, and no tooltip text', () => {
+    renderShell()
+    expect(screen.getByRole('link', { name: 'Aivar TAM' })).toHaveAttribute('href', '/')
+    expect(screen.getByRole('link', { name: 'Past reviews' })).toHaveAttribute(
+      'href',
+      '/results',
+    )
+    expect(screen.getByLabelText('Requested by')).not.toHaveAttribute('title')
   })
 })

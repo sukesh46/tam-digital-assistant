@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any, Literal
 
@@ -72,13 +73,13 @@ def _sanitize_model_snippet(snippet: str) -> str:
     return body
 
 
-def _converse_fenced(
+def _ask_model_fenced(
     *,
     profile: str | None,
     system: str,
     user: str,
 ) -> str:
-    """Ask the LLM gateway (or legacy provider) for a fenced-python reply."""
+    """Ask the AI gateway for a fenced-python reply."""
     return generate_fenced_python(
         profile=profile,
         system=system,
@@ -114,7 +115,12 @@ def _insufficient_sections(slide_data: dict[str, Any]) -> list[str]:
     """Sources whose section is not ok (publish and the UI report these)."""
     from agent.pipeline.collectors.registry import SOURCE_KEYS
 
-    return [k for k in SOURCE_KEYS if (slide_data.get(k) or {}).get("status") != "ok"]
+    excluded = set((slide_data.get("meta") or {}).get("excluded_sources") or [])
+    return [
+        k
+        for k in SOURCE_KEYS
+        if k not in excluded and (slide_data.get(k) or {}).get("status") != "ok"
+    ]
 
 
 def _build_deck_spec_path(
@@ -216,6 +222,11 @@ def build_deck(
     plan = build_plan_for(report.id, slide_data)
 
     session = InterpreterSession(profile=profile)
+    # Model use is bounded: a wall-clock budget, and a breaker that stops asking the
+    # gateway after two sections in a row failed every attempt (bad key, bad alias,
+    # outage). Everything after that is the deterministic fallback.
+    model_deadline = time.monotonic() + settings.LLM_BUILD_BUDGET_SECONDS
+    failed_sections_in_a_row = 0
     used_fallback = 0
     used_model = 0
     session.start(timeout_seconds=1800)
@@ -242,9 +253,18 @@ def build_deck(
             slide_lines = plan_as_prompt_lines(section)
             forms = [s.form for s in section.slides]
 
-            if not prefer_fallback and settings.CODE_PROTOCOL in {"tool", "fenced"}:
-                # Fenced Converse path (Strands tool calling when runtime lands).
+            model_allowed = (
+                not prefer_fallback
+                and settings.CODE_PROTOCOL in {"tool", "fenced"}
+                and failed_sections_in_a_row < 2
+                and time.monotonic() < model_deadline
+            )
+            if model_allowed:
+                # Fenced path: one gateway call per section.
                 for attempt in range(max_model_retries):
+                    if time.monotonic() >= model_deadline:
+                        log.warning("model budget spent; using fallback section=%s", section.key)
+                        break
                     try:
                         user = user_prompt_for_section(
                             name=section.key,
@@ -254,7 +274,7 @@ def build_deck(
                             period_label=period,
                             forms=forms,
                         )
-                        text = _converse_fenced(profile=profile, system=sys_p, user=user)
+                        text = _ask_model_fenced(profile=profile, system=sys_p, user=user)
                         raw_snip = _extract_fenced_python(text)
                         if not raw_snip:
                             raise RuntimeError("no fenced python in model reply")
@@ -302,6 +322,9 @@ def build_deck(
                             before = _slide_count(session)
                 if snippet is None:
                     source = "fallback"
+                    failed_sections_in_a_row += 1
+                else:
+                    failed_sections_in_a_row = 0
 
             if source == "fallback":
                 snippet = fallback_snippet(

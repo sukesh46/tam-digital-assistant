@@ -83,38 +83,6 @@ def sts_identity(profile: str | None, region: str) -> dict:
     return json.loads(proc.stdout)
 
 
-def bedrock_converse_smoke(profile: str | None, model_id: str, region: str) -> str:
-    """Call Converse; return model reply text or raise with the exact AWS error."""
-    body = {
-        "messages": [{"role": "user", "content": [{"text": "Reply with OK only."}]}],
-        "inferenceConfig": {"maxTokens": 8},
-    }
-    cmd = [
-        "aws",
-        "bedrock-runtime",
-        "converse",
-        "--region",
-        region,
-        "--model-id",
-        model_id,
-        "--messages",
-        json.dumps(body["messages"]),
-        "--inference-config",
-        json.dumps(body["inferenceConfig"]),
-        "--output",
-        "json",
-    ]
-    if profile:
-        cmd.extend(["--profile", profile])
-    log.info("action=bedrock_converse model_id=%s region=%s", model_id, region)
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(err)
-    data = json.loads(proc.stdout)
-    return data["output"]["message"]["content"][0]["text"]
-
-
 def agentcore_list_interpreters(profile: str | None, region: str) -> list[dict]:
     """Read-only AgentCore availability probe."""
     cmd = [
@@ -332,15 +300,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Typed account ID confirmation (required unless provided via prompt)",
     )
     parser.add_argument("--skip-interpreter", action="store_true")
-    parser.add_argument("--skip-bedrock", action="store_true")
     args = parser.parse_args(argv)
 
     settings = load_settings()
     region = settings.AWS_REGION
-    model_id = settings.MODEL_ID
 
     print("=== Aivar x TAM preflight ===")
-    print(f"region={region} model_id={model_id}")
+    print(f"region={region}")
 
     missing = check_tools()
     if missing:
@@ -364,15 +330,6 @@ def main(argv: list[str] | None = None) -> int:
         print("Account ID confirmation failed — aborting.")
         return 4
     print("account confirmation ok")
-
-    if not args.skip_bedrock:
-        try:
-            reply = bedrock_converse_smoke(args.profile, model_id, settings.MODEL_REGION)
-            print(f"bedrock_converse OK reply={reply!r}")
-        except RuntimeError as exc:
-            print("bedrock_converse FAILED — exact error follows:")
-            print(str(exc))
-            return 5
 
     try:
         summaries = agentcore_list_interpreters(args.profile, region)

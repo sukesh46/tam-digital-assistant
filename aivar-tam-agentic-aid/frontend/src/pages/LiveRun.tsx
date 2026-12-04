@@ -2,20 +2,10 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { getJob } from '../api/client'
-import { DEFAULT_STEPS } from '../api/types'
-import { ActivityFeed } from '../components/ActivityFeed'
-import { KpiTile } from '../components/KpiTile'
-import { ProgressBar } from '../components/ProgressBar'
-import { StatusChip } from '../components/StatusChip'
-import { Stepper } from '../components/Stepper'
-import { formatElapsed } from '../lib/format'
-import {
-  accountRunChip,
-  friendlyStageDetail,
-  friendlyStageTitle,
-} from '../lib/labels'
+import { SourceBars } from '../components/SourceBars'
+import { pipelineStatusLine } from '../lib/labels'
 import { updatePastJobStatus } from '../lib/localJobs'
-import { accountProgress, sourcesProgress } from '../lib/progress'
+import { collectionComplete, sourceBars } from '../lib/sourceProgress'
 
 function isTerminal(status: string | undefined): boolean {
   return status === 'succeeded' || status === 'failed'
@@ -23,15 +13,17 @@ function isTerminal(status: string | undefined): boolean {
 
 export function LiveRunPage() {
   const { jobId } = useParams()
-  // Keyed so per-run clock state resets when the job changes.
+  // Keyed so per-run state resets when the job changes.
   return <LiveRun key={jobId ?? ''} jobId={jobId} />
 }
+
+const ACTION =
+  'inline-flex h-10 items-center rounded-full px-5 text-sm font-semibold transition'
 
 function LiveRun({ jobId }: { jobId: string | undefined }) {
   const navigate = useNavigate()
   const [hidden, setHidden] = useState(document.hidden)
   const [startedAt] = useState(() => Date.now())
-  const [now, setNow] = useState(startedAt)
 
   useEffect(() => {
     const onVis = () => setHidden(document.hidden)
@@ -53,16 +45,6 @@ function LiveRun({ jobId }: { jobId: string | undefined }) {
   })
 
   const job = query.data
-  const terminal = isTerminal(job?.status)
-
-  useEffect(() => {
-    if (terminal) return
-    const id = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(id)
-  }, [terminal])
-
-  const steps =
-    job?.steps && job.steps.length > 0 ? job.steps : DEFAULT_STEPS
 
   useEffect(() => {
     if (!job?.status) return
@@ -79,185 +61,86 @@ function LiveRun({ jobId }: { jobId: string | undefined }) {
     return () => window.clearTimeout(t)
   }, [job?.status, jobId, navigate])
 
-  const startMs = job?.created_at ? new Date(job.created_at).getTime() : startedAt
-  const endMs = terminal
-    ? job?.heartbeat_at
-      ? new Date(job.heartbeat_at).getTime()
-      : startMs
-    : now
-  const elapsedMs = Math.max(0, endMs - startMs)
-  const accounts = accountProgress(job)
-  const sources = sourcesProgress(job)
-
   if (!jobId) {
     return (
-      <div className="space-y-3">
-        <h2 className="text-[22px] font-semibold text-ink">Live Run</h2>
-        <p className="text-sm text-muted">
-          No active review. Start one from{' '}
-          <Link className="text-blue-4 underline" to="/">
-            New Review
-          </Link>
-          .
-        </p>
-      </div>
+      <section className="glass rounded-[28px] p-8 text-center sm:p-12">
+        <p className="text-navy-900">No review is running.</p>
+        <Link
+          to="/"
+          className={`${ACTION} mt-5 bg-navy-900 text-white hover:bg-navy-700`}
+        >
+          New review
+        </Link>
+      </section>
     )
   }
 
-  const stageTitle = terminal
-    ? job?.status === 'succeeded'
-      ? 'Complete'
-      : 'Failed'
-    : friendlyStageTitle(job?.stage)
-  const stageDetail = terminal
-    ? job?.status === 'succeeded'
-      ? 'Opening results…'
-      : job?.error || 'Review failed'
-    : friendlyStageDetail(job?.stage, steps)
+  const bars = sourceBars(job)
+  const collected = collectionComplete(bars)
+  const status = String(job?.status ?? '')
+  const failed = status === 'failed'
+  const stalled = status === 'stalled'
+
+  const headline =
+    job?.customer_name ||
+    (job?.report_type ? `${String(job.report_type).toUpperCase()} review` : 'Review')
+
+  const statusLine = failed
+    ? 'This review could not be completed.'
+    : stalled
+      ? 'This review has stopped reporting progress.'
+      : status === 'succeeded'
+        ? 'Opening your deck…'
+        : query.isError
+          ? 'Reconnecting…'
+          : pipelineStatusLine(job?.stage, job?.steps, collected)
+  const failure =
+    failed && job?.error && job.error.length <= 140 ? job.error : null
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-[22px] font-semibold text-ink">Live Run</h2>
-          <p className="mt-1 text-sm text-muted">
-            {job?.customer_name || 'Review in progress'}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {query.isError ? (
-            <StatusChip label="Reconnecting…" tone="amber" dot />
-          ) : null}
-          {job?.status === 'succeeded' ? (
-            <StatusChip label="Complete — opening results" tone="green" dot />
-          ) : null}
-          {job?.status === 'failed' ? (
-            <StatusChip label="Failed" tone="red" dot />
-          ) : null}
-          {job?.status === 'stalled' ? (
-            <StatusChip label="Stalled" tone="amber" dot />
-          ) : null}
-          {job?.status === 'succeeded' ? (
-            <Link
-              to={`/results/${jobId}`}
-              className="rounded-[14px] bg-blue-4 px-3 py-1.5 text-sm font-semibold text-white"
-            >
-              View results
-            </Link>
-          ) : null}
-        </div>
-      </div>
-
-      {job?.status === 'stalled' ? (
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-chip-amber bg-chip-amber-bg px-4 py-3"
-          role="alert"
+    <section className="glass rounded-[28px] px-6 py-10 sm:px-12 sm:py-14">
+      <div className="mx-auto max-w-[460px]">
+        <h1 className="text-center text-[28px] font-semibold tracking-tight text-navy-900">
+          {headline}
+        </h1>
+        <p
+          className={`mt-2 text-center text-sm ${failed ? 'text-chip-red-text' : 'text-muted'}`}
+          role={failed || stalled ? 'alert' : 'status'}
         >
-          <p className="text-sm text-ink">
-            This run has not reported progress for 3 minutes.
-          </p>
-          <button
-            type="button"
-            onClick={() => query.refetch()}
-            className="rounded-[14px] border border-hairline bg-white px-3 py-1.5 text-sm font-medium"
-          >
-            Refresh
-          </button>
+          {statusLine}
+          {failure ? <span className="block">{failure}</span> : null}
+        </p>
+
+        <div className="mt-10">
+          <SourceBars bars={bars} />
         </div>
-      ) : null}
 
-      {job?.status === 'failed' && job.error ? (
-        <div className="rounded-[14px] border border-chip-red-text/30 bg-chip-red-bg px-4 py-3 text-sm text-chip-red-text">
-          {job.error}
-        </div>
-      ) : null}
-
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiTile
-          label="Accounts done"
-          value={`${accounts.done}/${accounts.total || '—'}`}
-          ring={accounts.total ? accounts.done / accounts.total : 0}
-          highlight={!terminal}
-        />
-        <KpiTile
-          label="Sources ok"
-          value={`${sources.ok}/${sources.total}`}
-          ring={sources.total ? sources.ok / sources.total : 0}
-        />
-        <KpiTile label="Elapsed" value={formatElapsed(elapsedMs)} />
-        <KpiTile label="Stage" value={stageTitle} hint={stageDetail} highlight />
-      </div>
-
-      <ProgressBar steps={steps} />
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section>
-          <h3 className="mb-3 text-sm font-semibold text-ink">Steps</h3>
-          <Stepper steps={steps} />
-        </section>
-        <section>
-          <h3 className="mb-3 text-sm font-semibold text-ink">Activity log</h3>
-          <div className="overflow-hidden rounded-[14px] border border-hairline">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-tile-bg text-xs uppercase text-muted">
-                <tr>
-                  <th className="px-3 py-2 font-semibold">Time</th>
-                  <th className="px-3 py-2 font-semibold">Status</th>
-                  <th className="px-3 py-2 font-semibold">Message</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(job?.events || []).slice(-12).map((ev, i) => (
-                  <tr key={`${ev.t}-${i}`} className="border-t border-hairline">
-                    <td className="px-3 py-2 font-mono text-xs text-muted">
-                      {String(ev.t).slice(11, 19) || '—'}
-                    </td>
-                    <td className="px-3 py-2">
-                      <StatusChip
-                        label={ev.level || 'info'}
-                        tone={
-                          ev.level === 'error'
-                            ? 'red'
-                            : ev.level === 'warn'
-                              ? 'amber'
-                              : 'blue'
-                        }
-                      />
-                    </td>
-                    <td className="px-3 py-2 text-ink">{ev.msg}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {!job?.events?.length ? (
-              <p className="px-3 py-4 text-sm text-muted">Waiting for events…</p>
+        {failed || stalled ? (
+          <div className="mt-10 flex items-center justify-center gap-3">
+            {stalled ? (
+              <button
+                type="button"
+                onClick={() => query.refetch()}
+                className={`${ACTION} bg-navy-900 text-white hover:bg-navy-700`}
+              >
+                Retry
+              </button>
+            ) : (
+              <Link
+                to="/"
+                className={`${ACTION} bg-navy-900 text-white hover:bg-navy-700`}
+              >
+                Try again
+              </Link>
+            )}
+            {stalled ? (
+              <Link to="/" className={`${ACTION} text-navy-700 hover:bg-navy-900/10`}>
+                Back
+              </Link>
             ) : null}
           </div>
-          <div className="sr-only">
-            <ActivityFeed events={job?.events} />
-          </div>
-        </section>
+        ) : null}
       </div>
-
-      {accounts.rows.length ? (
-        <section>
-          <h3 className="mb-3 text-sm font-semibold text-ink">Per-account progress</h3>
-          <ul className="max-h-48 overflow-auto rounded-[14px] border border-hairline">
-            {accounts.rows.map(({ id, status }) => {
-              const chip = accountRunChip(status)
-              return (
-                <li
-                  key={id}
-                  className="flex items-center justify-between border-t border-hairline px-3 py-2 first:border-t-0"
-                >
-                  <span className="font-mono text-xs">{id}</span>
-                  <StatusChip label={chip.label} tone={chip.tone} />
-                </li>
-              )
-            })}
-          </ul>
-        </section>
-      ) : null}
-    </div>
+    </section>
   )
 }

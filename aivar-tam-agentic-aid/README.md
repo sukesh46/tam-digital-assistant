@@ -6,8 +6,8 @@ from a branded template. UI copy, docs, comments and deck text use
 **customers** (never the plural of the boto3 service-handle word).
 
 Owner: Sukesh (`sukesh.umesh1@gmail.com`). Default region in settings: `ap-south-1`.
-Member-account LiteLLM path: **us-east-1** — see
-`deploy/MEMBER_USEAST_LITELLM.md` (branch `tam-member-mode`).
+Member-account deploy: **us-east-1** — see
+`deploy/MEMBER_DEPLOY.md` (branch `tam-member-mode`).
 
 **Instructions:** `docs/CURSOR_INSTRUCTIONS_V2.md` supersedes v1. Build in the
 phase order in section 23; stop and report after each phase.

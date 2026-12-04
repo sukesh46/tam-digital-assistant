@@ -1,41 +1,40 @@
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query'
-import { Download, FileSpreadsheet } from 'lucide-react'
+import { Download } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { getDownloadUrl, getJob } from '../api/client'
-import { SOURCE_LABELS, SOURCE_ORDER, type Job } from '../api/types'
-import { Heatmap } from '../components/Heatmap'
-import { KpiTile } from '../components/KpiTile'
-import { SourceDoughnut } from '../components/SourceDoughnut'
-import { StatusChip } from '../components/StatusChip'
+import type { Job } from '../api/types'
 import { fileNameFromKey } from '../lib/format'
 import { loadPastJobs } from '../lib/localJobs'
-import { sourcesProgress } from '../lib/progress'
+import { PROGRESS_LABELS } from '../lib/sourceProgress'
+import { SOURCE_ORDER } from '../api/types'
 
 type DlState = 'idle' | 'preparing' | 'ready' | 'expired'
 
-function sectionTone(status: string) {
+function sourceWord(status: string): string {
   switch (status) {
     case 'ok':
-      return { tone: 'green' as const, label: 'Collected' }
+      return 'Collected'
     case 'partial':
-      return { tone: 'amber' as const, label: 'Partial' }
+      return 'Partial'
     case 'insufficient':
-      return { tone: 'amber' as const, label: 'Limited data' }
+      return 'Limited data'
     case 'denied':
     case 'error':
-      return { tone: 'red' as const, label: 'Error' }
+      return 'Unavailable'
     default:
-      return { tone: 'grey' as const, label: 'Not collected' }
+      return 'Not collected'
   }
 }
 
-function limitedBanner(job: Job): boolean {
-  const insuff = job.result?.insufficient_sections || []
-  if (insuff.length) return true
-  const sources = job.sources || {}
-  return Object.values(sources).some((s) => s.status !== 'ok')
+function limitedData(job: Job): boolean {
+  if (job.result?.insufficient_sections?.length) return true
+  return Object.values(job.sources || {}).some((s) => s.status !== 'ok')
 }
+
+const PRIMARY =
+  'inline-flex items-center justify-center rounded-full bg-navy-900 font-semibold text-white transition hover:bg-navy-700 disabled:cursor-not-allowed disabled:opacity-40'
+const QUIET = 'rounded text-sm text-navy-700 underline-offset-4 hover:underline'
 
 export function ResultsPage() {
   const { jobId } = useParams()
@@ -54,6 +53,7 @@ export function ResultsPage() {
     queries: past.slice(0, 8).map((p) => ({
       queryKey: ['job', p.job_id],
       queryFn: ({ signal }: { signal?: AbortSignal }) => getJob(p.job_id, signal),
+      enabled: !jobId,
       staleTime: 60_000,
       retry: false,
     })),
@@ -82,170 +82,120 @@ export function ResultsPage() {
 
   if (!jobId) {
     return (
-      <div className="space-y-6">
-        <div>
-          <h2 className="text-[22px] font-semibold text-ink">Results</h2>
-          <p className="mt-1 text-sm text-muted">
-            Open a completed review, or start a{' '}
-            <Link className="text-blue-4 underline" to="/">
-              New Review
-            </Link>
-            .
-          </p>
-        </div>
-        <PastRuns past={past} pastQueries={pastQueries} />
-      </div>
+      <section className="glass rounded-[28px] p-6 sm:p-9">
+        <h1 className="text-[28px] font-semibold tracking-tight text-navy-900">
+          Past reviews
+        </h1>
+        {past.length ? (
+          <PastRuns past={past} pastQueries={pastQueries} />
+        ) : (
+          <p className="mt-4 text-sm text-muted">No reviews yet.</p>
+        )}
+        <Link to="/" className={`${QUIET} mt-6 inline-block`}>
+          Start a review
+        </Link>
+      </section>
     )
   }
 
   if (jobQuery.isLoading) {
     return (
-      <div className="space-y-3">
-        <div className="shimmer h-8 w-48 rounded" />
-        <div className="shimmer h-24 rounded-[14px]" />
-      </div>
+      <section className="glass rounded-[28px] p-12" aria-busy="true">
+        <div className="shimmer mx-auto h-8 w-56 rounded-full" />
+        <div className="shimmer mx-auto mt-8 h-14 w-48 rounded-full" />
+      </section>
     )
   }
 
   if (jobQuery.isError || !jobQuery.data) {
     return (
-      <p className="text-sm text-chip-red-text">
-        Could not load results. {(jobQuery.error as Error)?.message}
-      </p>
+      <section className="glass rounded-[28px] p-8 text-center">
+        <p className="text-sm text-chip-red-text" role="alert">
+          Could not load this review.
+        </p>
+        <Link to="/" className={`${QUIET} mt-4 inline-block`}>
+          Start another review
+        </Link>
+      </section>
     )
   }
 
   const job = jobQuery.data
   const result = job.result || {}
-  const slides = String(result.slide_count ?? '—')
   const sources = job.sources || {}
-  const sourceKeys = Object.keys(sources)
-  const { ok: collected, total: sourceTotal } = sourcesProgress(job)
-  const insuffCount =
-    result.insufficient_sections?.length ??
-    sourceKeys.filter((k) => sources[k]?.status === 'insufficient').length
-  const buildMode = String(result.build_mode || '—')
-  const limited = limitedBanner(job)
+  const limited = limitedData(job)
+  const finished = job.status === 'succeeded'
+  const reportType = job.report_type ? String(job.report_type).toUpperCase() : 'Business'
+  const heading = `${reportType} review${job.customer_name ? ` for ${job.customer_name}` : ''}`
 
   return (
-    <div className="space-y-8">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-[22px] font-semibold text-navy-900">Results</h2>
-          <p className="mt-1 text-sm text-muted">
-            {job.customer_name || 'Business review'} ·{' '}
-            <span className="font-mono text-xs">{jobId}</span>
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {job.report_type ? (
-            <StatusChip
-              label={String(job.report_type).toUpperCase()}
-              tone="blue"
-            />
-          ) : null}
-          {limited ? (
-            <StatusChip label="Completed with limited data" tone="amber" dot />
-          ) : (
-            <StatusChip label="Complete" tone="green" dot />
-          )}
-        </div>
-      </div>
-
-      {limited || job.mode_reason ? (
-        <div
-          className="rounded-[14px] border border-chip-amber bg-chip-amber-bg px-4 py-3 text-sm text-ink"
-          role="status"
-        >
-          {limited
-            ? 'This deck was generated with limited data. Unavailable sources are marked Insufficient data in the deck. '
-            : null}
-          {job.mode_reason
-            ? `Scope: cost collected per account (${String(job.mode_reason).replace(/_/g, ' ')}).`
-            : null}
-        </div>
+    <section className="glass rounded-[28px] px-6 py-12 text-center sm:px-12 sm:py-16">
+      <h1 className="text-[28px] font-semibold tracking-tight text-navy-900">{heading}</h1>
+      {limited && finished ? (
+        <p className="mt-2 text-sm text-muted" role="status">
+          Some data was limited. Those sections are marked in the deck.
+        </p>
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiTile label="Slides" value={slides} />
-        <KpiTile
-          label="Sources collected"
-          value={`${collected}/${sourceTotal}`}
-          ring={collected / sourceTotal}
-        />
-        <KpiTile label="Insufficient sections" value={String(insuffCount)} />
-        <KpiTile label="Build mode" value={buildMode} />
-      </div>
-
-      <div className="flex flex-wrap items-center gap-4 rounded-[14px] border border-hairline bg-navy-900 p-4 text-white">
-        <div className="flex h-12 w-12 items-center justify-center rounded-[14px] bg-white/10">
-          <FileSpreadsheet size={22} />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold">
-            {fileNameFromKey(result.s3_key)}
-          </div>
-          <div className="text-xs text-navy-100">
-            {dlState === 'expired'
-              ? 'Download link expired — request again'
-              : 'Presigned download · expires in 15 minutes'}
-          </div>
+      {finished ? (
+        <div className="mt-10">
+          <button
+            type="button"
+            disabled={download.isPending}
+            onClick={() => download.mutate()}
+            className={`${PRIMARY} h-14 gap-2 px-10 text-base shadow-[0_10px_30px_rgba(15,31,56,0.28)]`}
+          >
+            <Download size={18} aria-hidden />
+            {download.isPending
+              ? 'Preparing…'
+              : dlState === 'expired'
+                ? 'Download again'
+                : 'Download deck'}
+          </button>
           {dlError ? (
-            <p className="text-xs text-red-200">{dlError}</p>
+            <p className="mt-3 text-sm text-chip-red-text" role="alert">
+              {dlError}
+            </p>
           ) : null}
         </div>
-        <button
-          type="button"
-          disabled={job.status !== 'succeeded' || download.isPending}
-          onClick={() => download.mutate()}
-          className="inline-flex items-center gap-2 rounded-[14px] bg-white px-4 py-2.5 text-sm font-semibold text-navy-900 disabled:opacity-40"
-        >
-          <Download size={16} />
-          {download.isPending
-            ? 'Preparing…'
-            : dlState === 'expired'
-              ? 'Re-request download'
-              : 'Download'}
-        </button>
+      ) : (
+        <p className="mt-8 text-sm text-muted">
+          This review is not finished.{' '}
+          <Link to={`/run/${jobId}`} className={QUIET}>
+            View progress
+          </Link>
+        </p>
+      )}
+
+      <div className="mt-8">
+        <Link to="/" className={QUIET}>
+          Start another review
+        </Link>
       </div>
 
-      <section className="grid gap-6 lg:grid-cols-2">
-        <div>
-          <h3 className="mb-3 text-sm font-semibold text-navy-900">Source status</h3>
-          <SourceDoughnut sources={sources} />
-        </div>
-        <Heatmap job={job} />
-      </section>
-
-      <section>
-        <h3 className="mb-3 text-[22px] font-semibold text-ink">Sections</h3>
-        <ul className="divide-y divide-hairline rounded-[14px] border border-hairline">
+      <details className="mx-auto mt-10 max-w-[360px] text-left">
+        <summary className="cursor-pointer text-center text-sm text-muted hover:text-navy-900">
+          Details
+        </summary>
+        <ul className="mt-4 divide-y divide-navy-900/10 text-sm">
           {SOURCE_ORDER.map((key) => {
             const info = sources[key]
-            const st = String(info?.status || 'insufficient')
-            const chip = sectionTone(st)
             return (
-              <li
-                key={key}
-                className="flex flex-wrap items-center justify-between gap-2 px-4 py-3"
-              >
-                <div>
-                  <div className="text-sm font-semibold text-ink">
-                    {SOURCE_LABELS[key]}
-                  </div>
-                  {info?.reason && st !== 'ok' ? (
-                    <p className="text-xs text-muted">{info.reason}</p>
-                  ) : null}
-                </div>
-                <StatusChip label={chip.label} tone={chip.tone} />
+              <li key={key} className="flex items-baseline justify-between gap-4 py-2">
+                <span className="text-navy-900">{PROGRESS_LABELS[key]}</span>
+                <span className="text-muted">{sourceWord(String(info?.status || ''))}</span>
               </li>
             )
           })}
         </ul>
-      </section>
-
-      <PastRuns past={past} pastQueries={pastQueries} />
-    </div>
+        {result.slide_count ? (
+          <p className="mt-3 text-sm text-muted">{result.slide_count} slides</p>
+        ) : null}
+        {job.mode_reason ? (
+          <p className="mt-1 text-sm text-muted">Cost was collected per account.</p>
+        ) : null}
+      </details>
+    </section>
   )
 }
 
@@ -256,61 +206,25 @@ function PastRuns({
   past: ReturnType<typeof loadPastJobs>
   pastQueries: { data?: Job; isLoading: boolean }[]
 }) {
-  if (!past.length) return null
   return (
-    <section>
-      <h3 className="mb-3 text-sm font-semibold text-navy-900">Past runs</h3>
-      <div className="overflow-hidden rounded-[14px] border border-hairline">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-tile-bg text-xs uppercase text-muted">
-            <tr>
-              <th className="px-3 py-2">Customer</th>
-              <th className="px-3 py-2">Status</th>
-              <th className="px-3 py-2">Open</th>
-            </tr>
-          </thead>
-          <tbody>
-            {past.map((p, i) => {
-              const remote = pastQueries[i]?.data
-              const status = remote?.status || p.status || '—'
-              return (
-                <tr key={p.job_id} className="border-t border-hairline">
-                  <td className="px-3 py-2">
-                    <div className="font-semibold text-ink">
-                      {p.customer_name || 'Review'}
-                    </div>
-                    <div className="font-mono text-[11px] text-muted">{p.job_id}</div>
-                  </td>
-                  <td className="px-3 py-2">
-                    <StatusChip
-                      label={String(status)}
-                      tone={
-                        status === 'succeeded'
-                          ? 'green'
-                          : status === 'failed'
-                            ? 'red'
-                            : 'blue'
-                      }
-                    />
-                  </td>
-                  <td className="px-3 py-2">
-                    <Link
-                      to={
-                        status === 'succeeded'
-                          ? `/results/${p.job_id}`
-                          : `/run/${p.job_id}`
-                      }
-                      className="text-sm font-medium text-navy-700"
-                    >
-                      Open
-                    </Link>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <ul className="mt-6 divide-y divide-navy-900/10">
+      {past.map((p, i) => {
+        const status = pastQueries[i]?.data?.status || p.status || ''
+        const done = status === 'succeeded'
+        return (
+          <li key={p.job_id}>
+            <Link
+              to={done ? `/results/${p.job_id}` : `/run/${p.job_id}`}
+              className="flex items-baseline justify-between gap-4 py-3 text-navy-900 hover:text-navy-700"
+            >
+              <span className="truncate font-medium">{p.customer_name || 'Review'}</span>
+              <span className="shrink-0 text-sm text-muted">
+                {done ? 'Ready' : status === 'failed' ? 'Failed' : 'In progress'}
+              </span>
+            </Link>
+          </li>
+        )
+      })}
+    </ul>
   )
 }

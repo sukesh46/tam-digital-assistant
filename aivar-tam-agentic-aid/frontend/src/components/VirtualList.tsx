@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useRef, type ReactNode } from 'react'
+import { useEffect, useRef, type HTMLAttributes, type ReactNode } from 'react'
 
 /**
  * Windowed list with dynamic row heights: every row is measured
@@ -15,6 +15,10 @@ export function VirtualList<T>({
   overscan = 4,
   className = '',
   label,
+  role = 'list',
+  itemRole = 'listitem',
+  listProps,
+  scrollToIndex,
 }: {
   items: T[]
   getKey: (item: T, index: number) => string
@@ -24,7 +28,15 @@ export function VirtualList<T>({
   /** Sizing/border classes for the scroll container, e.g. `max-h-[520px]`. */
   className?: string
   label?: string
+  /** Container role (default `list`; `listbox` for pickers). */
+  role?: string
+  /** Role of each row wrapper (default `listitem`; `none` when rows carry their own role). */
+  itemRole?: string
+  listProps?: HTMLAttributes<HTMLDivElement>
+  /** Scrolls this row into view when it changes (no-op when already visible). */
+  scrollToIndex?: number
 }) {
+  const count = items.length
   const parentRef = useRef<HTMLDivElement>(null)
   // oxlint-disable-next-line react/incompatible-library -- TanStack Virtual returns unmemoisable functions; rows are rendered right here
   const virtualizer = useVirtualizer({
@@ -35,11 +47,18 @@ export function VirtualList<T>({
     overscan,
   })
 
+  useEffect(() => {
+    if (scrollToIndex !== undefined && scrollToIndex >= 0 && scrollToIndex < count) {
+      virtualizer.scrollToIndex(scrollToIndex, { align: 'auto' })
+    }
+  }, [scrollToIndex, count, virtualizer])
+
   return (
     <div
+      {...listProps}
       ref={parentRef}
       className={`overflow-auto ${className}`}
-      role="list"
+      role={role}
       aria-label={label}
     >
       <div
@@ -49,7 +68,7 @@ export function VirtualList<T>({
         {virtualizer.getVirtualItems().map((row) => (
           <div
             key={row.key}
-            role="listitem"
+            role={itemRole}
             data-index={row.index}
             ref={virtualizer.measureElement}
             style={{

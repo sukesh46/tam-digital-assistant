@@ -125,6 +125,40 @@ class Progress:
             ExpressionAttributeValues={":n": int(total), ":zero": 0, ":empty": {}},
         )
 
+    def begin_sources(self, totals: dict[str, int]) -> None:
+        """Declare how many units each source needs (members, or 1 for the payer)."""
+        self._table.update_item(
+            Key={"job_id": self.job_id},
+            UpdateExpression="SET source_totals = :t, source_progress = :p",
+            ExpressionAttributeValues={
+                ":t": {k: int(v) for k, v in totals.items()},
+                ":p": {k: {} for k in totals},
+            },
+        )
+
+    def source_done(
+        self, source: str, unit_key: str, status: str, *, overwrite: bool = True
+    ) -> None:
+        """Record one unit's final status for one source (idempotent overwrite).
+
+        The UI computes a bar as len(source_progress[source]) / source_totals[source],
+        so concurrent workers and retried sources can never over- or under-count."""
+        condition = "attribute_exists(source_progress.#s)"
+        if not overwrite:
+            condition += " AND attribute_not_exists(source_progress.#s.#u)"
+        try:
+            self._table.update_item(
+                Key={"job_id": self.job_id},
+                UpdateExpression="SET source_progress.#s.#u = :v, heartbeat_at = :h",
+                ConditionExpression=condition,
+                ExpressionAttributeNames={"#s": source, "#u": unit_key},
+                ExpressionAttributeValues={":v": status, ":h": self._now()},
+            )
+        except ClientError as exc:
+            if (exc.response or {}).get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return  # unknown source, or a worker already reported this unit
+            raise
+
     def account_done(self, account_id: str, status: str) -> None:
         """Count one finished account: atomic, idempotent, never clobbers other accounts.
 

@@ -430,19 +430,24 @@ def merge_envelopes_in_memory(
     *,
     members: list[dict[str, Any]],
     payer: dict[str, Any] | None,
+    sources: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    """Pure merge used by tests and by merge_envelopes after S3 load."""
+    """Pure merge used by tests and by merge_envelopes after S3 load.
+
+    ``sources`` limits the merge to what the report collected; a source the report
+    does not use is left out entirely (never merged as a per-account error)."""
+    wanted = frozenset(SOURCE_KEYS if sources is None else sources)
     member_ids = [str(m.get("account_id") or "") for m in members]
     raw: dict[str, Any] = {}
     if payer and payer.get("sources"):
-        for key in MODE1_PAYER_SOURCES:
+        for key in MODE1_PAYER_SOURCES & wanted:
             if key in payer["sources"]:
                 raw[key] = payer["sources"][key]
-        for key in MODE1_MEMBER_SOURCES:
+        for key in MODE1_MEMBER_SOURCES & wanted:
             parts = [_member_part(m, key) for m in members]
             raw[key] = merge_source_parts(key, parts, account_ids=member_ids)
     else:
-        for key in MODE2_MEMBER_SOURCES:
+        for key in MODE2_MEMBER_SOURCES & wanted:
             parts = [_member_part(m, key) for m in members]
             raw[key] = merge_source_parts(key, parts, account_ids=member_ids)
     return raw

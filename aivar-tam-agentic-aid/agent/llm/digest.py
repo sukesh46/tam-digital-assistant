@@ -90,8 +90,9 @@ def build_digest(
     ids = collect_account_ids(slide_data, account_ids)
     aliaser = aliaser or AccountAliaser(ids)
     sections: dict[str, Any] = {}
+    excluded = set(meta.get("excluded_sources") or [])
     for key, block in slide_data.items():
-        if key in {"meta", "_canonical"} or not isinstance(block, dict):
+        if key in {"meta", "_canonical"} or key in excluded or not isinstance(block, dict):
             continue
         facts = list(block.get("facts") or [])
         # Trim lowest-severity first when oversized later.

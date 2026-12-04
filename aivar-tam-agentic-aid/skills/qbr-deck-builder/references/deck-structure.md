@@ -4,7 +4,7 @@ Content and design language follow `assets/reference/Sample QBR.html`.
 The deliverable is a native `.pptx`. Hover/click-through from the HTML do not
 carry over; appendix pages become in-deck slides.
 
-# ASSUMPTION: uses the SBR `template.pptx` master until a QBR template is supplied.
+The QBR and the SBR share one master, `template.pptx`.
 
 Legend: `D[...]` = key in `slide_data.json`.
 
@@ -39,7 +39,7 @@ Legend: `D[...]` = key in `slide_data.json`.
 | 27 | Section: Support | `slide_section` | - | A |
 | 28 | Support by category | bar | `D.support` | A |
 | 29 | Recent cases | table | `D.support` | A |
-| 30 | Recommendations and next steps | bullets | facts | A |
+| 30 | Recommendations and next steps (action + the fact it rests on, per bullet) | bullets | facts | A |
 | 31–34 | Appendix tables | `slide_table_paged` | overflowing sections | A |
 | 35 | Thank you | `slide_closing` | - | A |
 

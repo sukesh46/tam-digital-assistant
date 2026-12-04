@@ -26,7 +26,7 @@ def _parse_secret_string(raw: str) -> str:
             data = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise RuntimeError("LLM gateway secret JSON is invalid") from exc
-        for key in ("api_key", "LLM_GATEWAY_API_KEY", "LITELLM_API_KEY", "key", "token"):
+        for key in ("api_key", "LLM_GATEWAY_API_KEY", "key", "token"):
             if data.get(key):
                 return str(data[key])
         raise RuntimeError(
